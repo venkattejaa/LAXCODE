@@ -319,6 +319,7 @@ class LaxcodeAgent:
         self.render_response(notes)
         self.console.print()
         self.console.print("Going on with this summary. Say what to do next.")
+        self.show_rules()
         if self.config.config.auto_save:
             self.store.save(self.session)
             self.console.print(f"The whole conversation is still there: /resume {old.session_id}")

@@ -208,6 +208,7 @@ async def test_conversations_are_saved_and_can_go_on(make):
 
 async def test_compact_goes_on_with_a_summary_and_keeps_the_old_conversation(make, work):
     (work / "big.txt").write_text("a line of the file\n" * 900, encoding="utf-8")
+    (work / "AGENTS.md").write_text("Use tabs.", encoding="utf-8")
     look = calls(("read", {"file_path": "big.txt"}))
     agent, script, out = make(look, "It is long.", "NOTES: the user likes blue", "yes", "NOTES 2")
     await agent.process_message("Look at big.txt.\nNever touch red.txt.")
@@ -219,6 +220,7 @@ async def test_compact_goes_on_with_a_summary_and_keeps_the_old_conversation(mak
     for part in ("Never touch red.txt.", "USED read", '"big.txt"', "left out", "It is long."):
         assert part in text
     assert "You are LAXCODE" not in text and len(text) < 3000
+    assert "Following AGENTS.md" in out.getvalue()
 
     assert "the user likes blue" in out.getvalue() and f"/resume {old.session_id}" in out.getvalue()
     assert await agent.process_message("go on") == "yes"
