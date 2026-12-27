@@ -182,9 +182,9 @@ async def test_errors_say_what_to_do_and_never_show_the_key(connect, status, wor
 )
 async def test_a_conversation_that_is_too_long_is_explained(connect, name, status, text):
     provider, seen = await connect(name, (status, text))
-    with pytest.raises(ProviderError, match="too long for some/model.*/new"):
+    with pytest.raises(ProviderError, match="too long for some/model.*/compact.*/new") as e:
         await provider.chat(HISTORY)
-    assert len(seen) == 1
+    assert len(seen) == 1 and e.value.too_long
 
 
 async def test_errors_leave_out_the_account_number(connect):

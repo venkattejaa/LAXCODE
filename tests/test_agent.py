@@ -9,7 +9,7 @@ from rich.console import Console
 
 from laxcode.config.manager import ConfigManager
 from laxcode.core import agent as agent_module
-from laxcode.core.agent import LaxcodeAgent, shorten, visible
+from laxcode.core.agent import RECORD, LaxcodeAgent, shorten, visible
 from laxcode.core.session import SessionStore
 from laxcode.providers import ProviderConfig, ProviderError, Response, ToolCall
 
@@ -78,7 +78,7 @@ async def test_cut_off_again_and_again_ends_the_task(make, work):
 
 async def test_a_full_conversation_ends_the_task(make, work):
     agent, script, _ = make(cut_off("model_context_window_exceeded"), always_yes=True)
-    assert "/new" in await agent.process_message("go")
+    assert "/compact" in await agent.process_message("go")
     assert len(script.sent) == 1 and not (work / "made.txt").exists()
     assert "user" not in agent.session.messages[-1].content
 
@@ -204,6 +204,65 @@ async def test_conversations_are_saved_and_can_go_on(make):
     assert ("user", "remember blue") in script.sent[0]
     assert [s.session_id for s in other.store.list_sessions()] == [saved.session_id]
     assert other.store.load("../../x") is None
+
+
+async def test_compact_goes_on_with_a_summary_and_keeps_the_old_conversation(make, work):
+    (work / "big.txt").write_text("a line of the file\n" * 900, encoding="utf-8")
+    look = calls(("read", {"file_path": "big.txt"}))
+    agent, script, out = make(look, "It is long.", "NOTES: the user likes blue", "yes", "NOTES 2")
+    await agent.process_message("Look at big.txt.\nNever touch red.txt.")
+    old = agent.session
+    await agent.compact()
+
+    (first, _), (role, text) = script.sent[2]
+    assert (first, role) == ("system", "user")
+    for part in ("Never touch red.txt.", "USED read", '"big.txt"', "left out", "It is long."):
+        assert part in text
+    assert "You are LAXCODE" not in text and len(text) < 3000
+
+    assert "the user likes blue" in out.getvalue() and f"/resume {old.session_id}" in out.getvalue()
+    assert await agent.process_message("go on") == "yes"
+    assert [role for role, _ in script.sent[3]] == ["system", "user", "user"]
+    assert "the user likes blue" in script.sent[3][1][1] and "a line of" not in str(script.sent[3])
+    assert script.sent[3][0] == script.sent[0][0]  # the same fixed rules as before
+    assert agent.store.load(old.session_id).messages == old.messages
+
+    await agent.compact()  # once more: the name stays, the old notes are part of the new record
+    assert "the user likes blue" in script.sent[4][1][1]
+    assert agent.session.messages[1].content.startswith("Continued: Look at big.txt. Never touch")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [ProviderError("offline"), Response("  "), Response("half", finish_reason="length")],
+)
+async def test_without_a_whole_summary_nothing_changes(make, answer):
+    agent, _, _ = make("hello", answer)
+    await agent.process_message("hi")
+    old, before = agent.session, list(agent.session.messages)
+    with pytest.raises(ProviderError):
+        await agent.compact()
+    assert agent.session is old and old.messages == before
+
+
+async def test_a_model_with_little_room_gets_a_shorter_record(make):
+    full = ProviderError("too long")
+    full.too_long = True
+    agent, script, _ = make(full, full, "NOTES")
+    for _ in range(9):
+        agent.session.add(agent_module.Message("user", "long " * 1500))
+    with pytest.raises(ProviderError):
+        await agent.process_message("last words")
+    await agent.compact()
+    first, second = [len(sent[1][1]) for sent in script.sent[1:]]
+    assert second < first < RECORD[0] + 100 and second < RECORD[1] + 100
+    assert "last words" in script.sent[2][1][1]
+
+
+async def test_nothing_to_sum_up(make):
+    agent, script, out = make()
+    await agent.compact()
+    assert "nothing to sum up" in out.getvalue() and not script.sent
 
 
 async def test_project_rules_reach_the_model_after_the_fixed_ones(make, work):

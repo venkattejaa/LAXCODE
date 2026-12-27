@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New: `/compact`. When a conversation gets too long for the model, you can go on with a summary of it instead of starting over. The model writes it, you see it, and the whole conversation stays saved.
 - Ctrl+C also keeps the text when it comes at the very moment LAXCODE is working on a new piece of the answer.
 
 ## 1.4.0 (2026-12-27)

@@ -25,6 +25,7 @@ class ProviderError(RuntimeError):
     """A problem described in words the user can act on."""
 
     no_stream = False  # the server only gives this model's answers whole
+    too_long = False  # the model has no room for this conversation
 
 
 @dataclass
@@ -147,15 +148,20 @@ class Provider(abc.ABC):
                 break
             await asyncio.sleep(self.retry_wait * 2**attempt)
         if status != 200:
-            error = ProviderError(self._explain(status, text))
-            error.no_stream = status == 400 and bool(re.search(r"\bstream", text))
-            raise error
+            raise self._error(status, text)
         try:
             return json.loads(text)
         except ValueError:
             raise ProviderError(f"{self.label} sent an answer that is not JSON.") from None
 
-    def _explain(self, status: int, text: str) -> str:
+    def _error(self, status: int, text: str) -> ProviderError:
+        too_long = status == 413 or (status != 429 and bool(TOO_LONG.search(text)))
+        error = ProviderError(self._explain(status, text, too_long))
+        error.no_stream = status == 400 and bool(re.search(r"\bstream", text))
+        error.too_long = too_long
+        return error
+
+    def _explain(self, status: int, text: str, too_long: bool) -> str:
         if self.config.api_key:
             text = text.replace(self.config.api_key, "[key]")
         # People paste errors into public bug reports, so the account number stays out.
@@ -171,9 +177,10 @@ class Provider(abc.ABC):
                 "that are not ready to use, so choose another one with 'laxcode setup', which tries "
                 f"it out. ({status}: {detail})"
             )
-        if status == 413 or (status != 429 and TOO_LONG.search(text)):
+        if too_long:
             return (
-                f"This conversation is too long for {self.config.model}. Start a new one with /new. "
+                f"This conversation is too long for {self.config.model}. Type /compact to go on with "
+                "a summary of it, or /new to start over. "
                 "If a new one is too long as well, choose a model with more room, or lower "
                 f"max_tokens in the settings file, which /config shows. ({status}: {detail})"
             )

@@ -57,6 +57,7 @@ Answers appear while the model writes them. In a chat, Ctrl+C stops the current 
 | `/glob PATTERN` | Find files by name, such as `**/*.py` |
 | `/grep PATTERN` | Search inside files |
 | `/new` | Start a new conversation |
+| `/compact` | Go on with a summary, when a conversation gets long. The whole one stays saved |
 | `/sessions` and `/resume ID` | List saved conversations and continue one |
 | `/tools` and `/config` | Show what LAXCODE can do, and your settings |
 
@@ -105,7 +106,7 @@ come first.
 | `laxcode` is not recognized | Run it as `python -m laxcode` |
 | No API key | Run `laxcode setup` |
 | The provider can't run the model | Providers retire models, and some lists show models that are not ready. Run `laxcode setup` again and choose another |
-| This conversation is too long | Start a new one with `/new` |
+| This conversation is too long | Go on with a summary with `/compact`, or start over with `/new` |
 | Could not connect to the local model server | Start Ollama or LM Studio, and check the address in `laxcode setup` |
 
 Anything else: [open an issue](https://github.com/venkattejaa/LAXCODE/issues).
