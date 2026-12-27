@@ -209,6 +209,76 @@ async def test_a_model_that_ollama_gives_too_little_room_is_refused(connect):
     assert [path for _, path, _, _ in seen] == [chat, "/api/ps", chat, "/api/ps", chat]
 
 
+def counted(content, tokens):
+    return {**answer(content=content), "usage": {"prompt_tokens": tokens, "completion_tokens": 9}}
+
+
+async def test_ollama_never_gets_more_than_it_can_remember(connect):
+    provider, seen = await connect(
+        "local",
+        counted("one", 9000),
+        Ollama(m=16384),
+        counted("two", 11_900),
+        Ollama(m=16384),
+        model="m",
+    )
+    chat = [*HISTORY]
+    assert (await provider.chat(chat)).content == "one"  # its real size counts, not a guess
+    chat += [Message("assistant", "one"), Message("user", "code " * 1700)]
+    assert (await provider.chat(chat)).content == "two"
+    chat += [Message("assistant", "two"), Message("user", "code " * 400)]
+    with pytest.raises(ProviderError, match="16,384.*/compact.*/new") as e:
+        await provider.chat(chat)
+    assert e.value.too_long
+    assert [path for _, path, _, _ in seen][-2:] == ["/v1/chat/completions", "/api/ps"]  # not sent
+
+
+async def test_a_tool_result_full_of_numbers_can_be_too_long(connect):
+    hi = counted("hi", 2000)
+    provider, seen = await connect("local", hi, Ollama(m=16384), Ollama(m=16384), hi, model="m")
+    await provider.chat(HISTORY)
+    result = [Message("assistant", "hi"), Message("user", "12.5,37.25\n" * 1500)]
+    with pytest.raises(ProviderError, match="too long"):
+        await provider.chat([*HISTORY, *result])
+    assert (await provider.chat(HISTORY[:2])).content == "hi"  # a new conversation has its own size
+
+
+async def test_more_room_in_ollama_counts_at_once(connect):
+    hi = counted("hi", 11_000)
+    provider, seen = await connect(
+        "local", hi, Ollama(m=16384), Ollama(), hi, Ollama(m=32768), hi, model="m"
+    )
+    chat = [*HISTORY]
+    for _ in range(3):  # Ollama has started again with more room, and has not loaded the model yet
+        assert (await provider.chat(chat)).content == "hi"
+        chat += [Message("assistant", "hi"), Message("user", "code " * 2500)]
+    assert provider.room == 32768
+
+
+async def test_an_old_conversation_that_lost_its_start_is_not_answered(connect):
+    provider, _ = await connect("local", counted("hi", 9000), Ollama(m=16384), model="m")
+    with pytest.raises(ProviderError, match="too long"):
+        await provider.chat([*HISTORY, Message("assistant", "ok"), Message("user", "code " * 9000)])
+
+
+async def test_a_local_model_that_only_thinks_is_asked_once_more_without_it(connect):
+    only_thought = {
+        "choices": [{"message": {"content": "<think>Let me"}, "finish_reason": "length"}]
+    }
+    hi = answer(content="hi")
+    provider, seen = await connect("local", only_thought, hi, hi, only_thought, (400, "what?"))
+    assert (await provider.chat(HISTORY)).content == "hi"
+    assert (await provider.chat(HISTORY)).content == "hi"  # the next question may think again
+    assert [body.get("reasoning_effort") for *_, body in seen] == [None, "none", None]
+    assert (await provider.chat(HISTORY)).finish_reason == "length"  # this server doesn't take it
+
+
+async def test_other_apps_that_do_not_say_their_room_are_asked_as_before(connect):
+    provider, seen = await connect("local", counted("hi", 90_000), counted("ho", 90_000))
+    assert (await provider.chat(HISTORY)).content == "hi"
+    assert (await provider.chat(HISTORY)).content == "ho" and len(seen) == 2
+
+
 async def test_a_server_that_is_off_is_explained():
     provider = PROVIDERS["local"](ProviderConfig("m", base_url="http://127.0.0.1:9/v1"))
     with pytest.raises(ProviderError, match="Could not connect"):
@@ -407,6 +477,9 @@ async def test_a_local_model_gets_a_record_that_fits(monkeypatch, room, size):
         return room
 
     monkeypatch.setattr(LocalProvider, "_room", known)
-    assert await LocalProvider(ProviderConfig("m")).record_sizes() == (size,)
+    assert await LocalProvider(ProviderConfig("m")).record_sizes() == (size, size // 3)
     monkeypatch.undo()
-    assert await LocalProvider(ProviderConfig("m")).record_sizes() == (12_000,)  # nothing asked yet
+    assert await LocalProvider(ProviderConfig("m")).record_sizes() == (
+        12_000,
+        4000,
+    )  # nothing asked yet

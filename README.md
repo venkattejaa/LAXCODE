@@ -35,8 +35,9 @@ The model has to support tool calls. With a cloud provider, the parts of your pr
 are sent to that provider. With `local`, they go only to the address you enter.
 
 **Using Ollama?** On most computers it gives a model only 4,096 tokens, and quietly forgets the start of anything
-longer. Raise the context length in the Ollama app under Settings, to 16,000 or more if your memory allows. Models
-whose names end in `cloud` run on Ollama's servers, not on your computer.
+longer. Raise the context length in the Ollama app under Settings, to 16,000 or more if your memory allows. LAXCODE
+tells you when a conversation gets too long for it, before anything is forgotten. Models whose names end in `cloud`
+run on Ollama's servers, not on your computer.
 
 ## Use
 

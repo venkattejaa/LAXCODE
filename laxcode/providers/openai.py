@@ -54,6 +54,14 @@ def read_arguments(text: Any) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def guess(data: Any) -> int:
+    """About how many tokens this is, rather too many than too few: a third of the bytes, but a whole
+    one for every digit and the mark after it. Tables and logs are that much longer than they look."""
+    text = json.dumps(data, ensure_ascii=False)
+    digits = sum(map(len, re.findall(r"[0-9]+[.,:/-]?", text)))
+    return (len(text.encode()) + 2 * digits) // 3
+
+
 class OpenAIProvider(Provider):
     """OpenAI"""
 
@@ -203,11 +211,19 @@ class LocalProvider(CompatibleProvider):
     default_base_url = "http://127.0.0.1:11434/v1"  # Ollama
     needs = 8000  # tokens
     checked = False
+    room: int | None = None  # tokens, or None if the app doesn't say
+    counted: tuple[list[Message], int] = ([], 0)  # the last request and its real size
+    more: dict[str, Any] = {}  # settings for one request
 
     async def chat(
         self, messages: list[Message], tools: list[dict] | None = None, show: Show | None = None
     ) -> Response:
-        response = await super().chat(messages, tools, show)
+        if self._too_long(messages, tools):
+            self.room = await self._room()  # the user may have raised it
+            self.checked = self.room is not None
+            if error := self._too_long(messages, tools):
+                raise error
+        response = await self._answer(messages, tools, show)
         if not self.checked:  # now the model is loaded, so its room is known
             room = await self._room()
             if room is not None and room < self.needs:
@@ -216,14 +232,58 @@ class LocalProvider(CompatibleProvider):
                     "anything longer, which is too little to work on code. Raise the context length "
                     "in Ollama's settings to 16,000 or more, then send your message again."
                 )
-            self.checked = True
+            self.room, self.checked = room, True
+            if error := self._too_long(messages, tools):  # an old conversation, without its start
+                raise error
+        self.counted = (list(messages), response.input_tokens)
         return response
 
+    def _limits(self) -> dict[str, Any]:
+        return {**super()._limits(), **self.more}
+
+    async def _answer(
+        self, messages: list[Message], tools: list[dict] | None, show: Show | None
+    ) -> Response:
+        """Some models think first, and can use up their whole room before they say a word. Then ask
+        once more without that."""
+        response = await super().chat(messages, tools, show)
+        if response.finish_reason != "length" or response.content.strip() or response.tool_calls:
+            return response
+        self.more = {"reasoning_effort": "none"}  # Ollama knows this. Most other servers ignore it
+        try:
+            return await super().chat(messages, tools, show)
+        except ProviderError:  # this server doesn't take it
+            return response
+        finally:
+            self.more = {}
+
+    def _too_long(self, messages: list[Message], tools: list[dict] | None) -> ProviderError | None:
+        """Ollama doesn't say when a conversation is too long. It leaves out the oldest messages, such
+        as what the user asked for, and answers as if nothing had happened."""
+        if self.room is None:
+            return None
+        old, size = self.counted
+        if size and messages[: len(old)] == old:
+            size += guess(self._messages(messages[len(old) :]))
+        else:  # another conversation
+            size = guess([self._messages(messages), tools or []])
+        for_the_answer = min(self.config.max_tokens, self.room // 4)
+        if size + for_the_answer <= self.room:
+            return None
+        error = ProviderError(
+            f"This conversation is too long for {self.config.model}. It takes about {size:,} tokens, and "
+            f"Ollama gives it {self.room:,}, also for the answer. Type /compact to go on with a summary "
+            "of it, or /new to start over. If that happens often, raise the context length in Ollama's "
+            "settings."
+        )
+        error.too_long = True
+        return error
+
     async def record_sizes(self) -> tuple[int, ...]:
-        # Ollama doesn't complain when something is too long. It forgets the start, so ask first. Other
-        # languages than English need up to a token for every one or two characters.
+        # The second one is for numbers and for other languages than English, which take more tokens.
         room = await self._room()
-        return (max(4000, min(40_000, (room - 2500) * 3 // 2)) if room else 12_000,)
+        size = max(4000, min(40_000, (room - 2500) * 3 // 2)) if room else 12_000
+        return size, size // 3
 
     async def _room(self) -> int | None:
         """How many tokens Ollama gives the model, or None if this is another app"""
