@@ -96,6 +96,9 @@ class Tool(abc.ABC):
     async def execute(self, **kwargs) -> ToolResult:
         """Do the work"""
 
+    async def run(self, args: dict[str, Any]) -> ToolResult:
+        return await self.execute(**args)
+
     def needs_approval(self, args: dict[str, Any]) -> bool:
         """Whether the user has to say yes first"""
         return self.dangerous
@@ -142,6 +145,15 @@ class ToolRegistry:
 
     def register(self, tool_class: type[Tool]) -> None:
         tool = tool_class()
+        self._tools[tool.name] = tool
+
+    def copy(self) -> ToolRegistry:
+        """One for a single conversation, which can get tools of its own"""
+        new = ToolRegistry()
+        new._tools = dict(self._tools)
+        return new
+
+    def add(self, tool: Tool) -> None:
         self._tools[tool.name] = tool
 
     def get(self, name: str) -> Tool | None:

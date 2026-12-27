@@ -7,8 +7,8 @@
 **An AI coding assistant for your terminal that asks before it changes anything.**
 
 Tell it what you want in plain words. It reads your project, edits files, runs your tests and explains
-what it did. It works with free models from NVIDIA, with OpenAI and Claude, or with a model on your own
-computer.
+what it did. It works with free models from NVIDIA, with OpenAI, Claude and seven more services, or with a model on
+your own computer. MCP servers and plugins give it more tools.
 
 ![A real LAXCODE session: it finds a bug, shows the change, asks, and runs the tests](docs/demo.svg)
 
@@ -78,6 +78,7 @@ Answers appear while the model writes them. In a chat, Ctrl+C stops the current 
 | `/sessions` and `/resume ID` | List saved conversations and continue one |
 | `/model` | Show the models, or switch in the middle of a chat: `/model groq NAME` |
 | `/keys` and `/backups` | Show and change your keys and backup models |
+| `/mcp` and `/plugins` | Show and change MCP servers and plugins |
 | `/tools` and `/config` | Show what LAXCODE can do, and your settings |
 
 **Project rules.** Put a file called `AGENTS.md` in the folder where you start LAXCODE, and it follows what you write
@@ -89,6 +90,41 @@ Use Python 3.12 and type hints. Tests are in tests/ and run with pytest.
 Never edit the files in migrations/.
 ```
 
+## MCP servers
+
+[MCP](https://modelcontextprotocol.io) servers give LAXCODE more tools: a browser, your issue tracker, a database.
+
+```bash
+laxcode mcp add files npx -y @modelcontextprotocol/server-filesystem .   # a program on this computer
+laxcode mcp add docs https://example.com/mcp                             # a service on the web
+laxcode mcp                                                              # what runs, and what went wrong
+```
+
+Programs, web services (also the older kind with SSE) and services that want you to sign in all work. For a sign-in, type
+`/mcp login NAME` in a chat, and your browser opens. MCP needs Python 3.11 or newer.
+
+- **You are asked before every step of a server**, with everything it is given. To let one tool run without asking, add
+  `"allow": ["tool_name"]` to the server in `~/.laxcode/mcp.json`.
+- **A project can bring servers too**, in a file called `.mcp.json`, the same one other assistants use. Starting one runs a
+  command that somebody else wrote, so LAXCODE shows it and asks first, and again when it changes.
+- A server gets your user name and a few harmless settings, but not your API keys. Give it what it needs with `--env NAME=VALUE`, or
+  write `${NAME}` in the file to take it from your environment.
+
+## Plugins
+
+A plugin is a folder with commands, skills and MCP servers. The layout is the one of Claude Code plugins, so many of those
+work here too. Hooks and agents in them are not used.
+
+```bash
+laxcode plugins add OWNER/REPO         # from GitHub. Add a name if the repository offers several
+laxcode plugins add ./my-plugin        # from a folder
+laxcode plugins                        # what you have
+```
+
+You see everything it brings before you say yes. For your own commands you need no plugin: a file
+`~/.laxcode/commands/review.md` becomes `/review`, and `$ARGUMENTS` in it stands for the words after it. A project can have some in
+`.laxcode/commands`. A skill is a file `skills/NAME/SKILL.md` with instructions that the model reads when a task needs them.
+
 ## What it may do
 
 | Without asking | Only after you say yes |
@@ -96,7 +132,8 @@ Never edit the files in migrations/.
 | Read, list and search files in the project | Create or change a file. You see the exact change |
 | Check Python code with ruff | Run a shell command. You see the exact command |
 | | Run the tests |
-| | Read a file that usually holds keys, such as `.env` |
+| Read a skill | Read a file that usually holds keys, such as `.env` |
+| | Every step of an MCP server |
 
 - Every yes counts once. Pressing Enter means no, and after a no the remaining steps are skipped.
 - File tools only work inside the folder you started LAXCODE in.

@@ -56,6 +56,9 @@ def test_the_chat_goes_on_after_ctrl_c_and_ends_at_the_end_of_input(run):
         provider = NvidiaNIMProvider(main.ProviderConfig("m"))
         asked = []
 
+        def expand(self, line):
+            return ""
+
         def run_command(self, line, run):
             self.asked.append(line)
 

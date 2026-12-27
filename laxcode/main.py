@@ -15,6 +15,7 @@ from rich.text import Text
 from . import __version__
 from .config import models
 from .config.manager import KEY_VARIABLES, ConfigManager
+from .core import extras
 from .core.agent import LaxcodeAgent, show_config, show_tools
 from .providers import PROVIDERS, Message, ProviderConfig, ProviderError, Router
 
@@ -61,7 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="laxcode",
         description="An AI coding assistant for your terminal. It asks before it changes anything.",
-        epilog="commands: laxcode setup | models | keys | backups | tools | config",
+        epilog="commands: laxcode setup | models | keys | backups | mcp | plugins | tools | config",
     )
     parser.add_argument("message", nargs="*", help="what to do; leave it out to chat")
     parser.add_argument("--provider", choices=PROVIDERS, help="use this provider for this run")
@@ -162,11 +163,11 @@ def chat(console: Console, agent: LaxcodeAgent, run: Runner) -> None:
         if not line:
             continue
         try:
-            if line.startswith("/"):
+            if line.startswith("/") and not (text := agent.expand(line)):
                 if agent.run_command(line, run):
                     return
                 continue
-            answer = run(agent.process_message(line))
+            answer = run(agent.process_message(text if line.startswith("/") else line))
             console.print()
             agent.render_response(answer)
             agent.show_tokens()
@@ -177,15 +178,39 @@ def chat(console: Console, agent: LaxcodeAgent, run: Runner) -> None:
         console.print()
 
 
+def change_extras(console: Console, manager: ConfigManager, words: list[str]) -> int:
+    """laxcode mcp and laxcode plugins"""
+    agent, run = LaxcodeAgent(None, manager, console=console), Runner()
+    try:
+        if words == ["mcp"]:
+            agent.load_extras()
+            agent.run_command("/mcp", run)
+        else:
+            extras.change(console, manager, words[0], words[1:], agent._confirm)
+        return 0
+    except ProviderError as e:
+        console.print(Text(str(e), style="red"))
+        return 1
+    except (KeyboardInterrupt, EOFError):
+        console.print("\nStopped.")
+        return 130
+    finally:
+        agent.servers.close()
+        run.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):  # an old Windows console can't show every letter
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
     parser = build_parser()
-    args = parser.parse_args(argv)
     console = Console(highlight=False)
     manager = ConfigManager()
     manager.load()
+    words = sys.argv[1:] if argv is None else argv
+    if extras.is_command(words):  # before the options are read, because a server has its own
+        return change_extras(console, manager, words)
+    args = parser.parse_args(argv)
     for notice in manager.notices:
         console.print(Text(notice, style="yellow"))
     run = Runner()
@@ -229,9 +254,12 @@ def main(argv: list[str] | None = None) -> int:
                 parser.print_help()
             return 0
         agent = LaxcodeAgent(manager.make_provider(), manager, always_yes=args.yes)
+        agent.load_extras()
         if args.message:
             agent.show_rules()
-            agent.render_response(run(agent.process_message(" ".join(args.message))))
+            text = " ".join(args.message)
+            text = (text.startswith("/") and agent.expand(text)) or text
+            agent.render_response(run(agent.process_message(text)))
         else:
             chat(console, agent, run)
         return 0
@@ -244,6 +272,7 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         if agent:
             run(agent.provider.close())
+            agent.servers.close()
         run.close()
 
 

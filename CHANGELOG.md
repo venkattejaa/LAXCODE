@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- New: MCP servers. Programs, web services and services with a sign-in give LAXCODE more tools, and you are asked before every step. A server from a project starts only after you have seen its command and said yes. Needs Python 3.11 or newer.
+- New: plugins with commands, skills and MCP servers, in the layout of Claude Code plugins. Your own commands and skills go in `~/.laxcode`.
 - New: as many keys as you like, and backup models. When a key reaches its limit or a service is down, the next key or model in your list answers at once, and LAXCODE tells you. See `/keys` and `/backups`.
 - New services: Groq, Google Gemini, OpenRouter, Mistral, Cerebras, Sarvam and DeepSeek.
 - `/model` switches the model in the middle of a conversation.
