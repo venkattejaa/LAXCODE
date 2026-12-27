@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.5.0 (2026-12-27)
 
 - New: `/compact`. When a conversation gets too long for the model, you can go on with a summary of it instead of starting over. The model writes it, you see it, and the whole conversation stays saved.
 - The list of steps tells a step you said no to (`not run`) from one that went wrong (`failed`). Before, both said `no`.

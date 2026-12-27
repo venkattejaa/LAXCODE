@@ -113,7 +113,7 @@ Anything else: [open an issue](https://github.com/venkattejaa/LAXCODE/issues).
 
 ## Status
 
-Version 1.4 has automatic tests on Windows, macOS and Linux. NVIDIA has been used with real models. OpenAI,
+Version 1.5 has automatic tests on Windows, macOS and Linux. NVIDIA has been used with real models. OpenAI,
 Claude and local servers have so far only been tested against stand-in servers, so reports are welcome.
 
 [What changed](CHANGELOG.md) · [How to contribute](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
