@@ -21,7 +21,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from ..tools.base import Tool, ToolResult
+from ..tools.base import Tool, ToolResult, find_program
+from ..tools.shell_tools import NOT_FROM_HERE
 
 PROJECT_FILE = ".mcp.json"
 NAME = re.compile(r"[A-Za-z0-9_-]{1,30}")
@@ -127,6 +128,11 @@ class Server:
         else:
             lines.append("Connects to " + self.raw["url"])
             lines += [f"and sends {k}: {v}" for k, v in self.raw.get("headers", {}).items()]
+        used = {m[1]: "" for m in VARIABLE.finditer(json.dumps(self.raw))}
+        if used := [name for name in used if name not in self.variables]:
+            lines.append(f"It gets these settings of your computer: {', '.join(used)}")
+            if any(re.search("KEY|TOKEN|SECRET|PASS", name, re.I) for name in used):
+                lines.append("One of them looks like a KEY or PASSWORD of yours.")
         return "\n".join(lines)
 
 
@@ -253,8 +259,12 @@ class Servers:
             servers[name] = raw
         self._write(self.file, data)
 
-    def _write(self, path: Path, data: Any) -> None:
+    def _private(self) -> None:
         self.home.mkdir(parents=True, exist_ok=True)
+        self.home.chmod(0o700)  # Windows uses the folder's own permissions instead
+
+    def _write(self, path: Path, data: Any) -> None:
+        self._private()
         path.touch(mode=0o600)  # it may hold a password for a server
         path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
@@ -326,6 +336,8 @@ class Servers:
         if s.raw.get("command"):
             argv = [fill_in(t, s.variables) for t in [s.raw["command"], *s.raw.get("args", [])]]
             env = {k: fill_in(v, s.variables) for k, v in s.raw.get("env", {}).items()}
+            argv[0] = find_program(argv[0])
+            env[NOT_FROM_HERE] = "1"  # also for what npx.cmd and others start
             folder = os.getcwd() if s.source == "yours" else str(s.folder)
             params = StdioServerParameters(command=argv[0], args=argv[1:], env=env, cwd=folder)
             self._log(s).parent.mkdir(parents=True, exist_ok=True)
@@ -347,6 +359,7 @@ class Servers:
         headers = {k: fill_in(v, s.variables) for k, v in s.raw.get("headers", {}).items()}
         auth = None
         if not any(name.lower() == "authorization" for name in headers):
+            self._private()
             store = FileOAuthStore(self.home / "mcp-sign-in", encryption_key=None)
             auth = BrowserAuth("LAXCODE", store=store, open_url=lambda u: self._open(s, u))
         old = s.raw.get("type") == "sse" or url.rstrip("/").endswith("/sse")

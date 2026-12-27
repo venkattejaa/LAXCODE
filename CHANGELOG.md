@@ -7,6 +7,10 @@
 - New: as many keys as you like, and backup models. When a key reaches its limit or a service is down, the next key or model in your list answers at once, and LAXCODE tells you. See `/keys` and `/backups`.
 - New services: Groq, Google Gemini, OpenRouter, Mistral, Cerebras, Sarvam and DeepSeek.
 - `/model` switches the model in the middle of a conversation.
+- Safer with folders from others. On Windows, a project can no longer bring its own `git`, `npx` or `node` that runs in place of the real one. To run a program in the folder, write `.\\` in front, as in PowerShell.
+- Safer paths: LAXCODE never opens a path on another computer, which would show that computer your Windows login. `lint` asks first when the project's settings for ruff lead to another file.
+- Safer questions: characters nobody can see are shown, long gaps of empty lines become a note, and a question about an MCP server says when it gets one of your keys. No text from a server, a plugin or a model can control your terminal.
+- A key is never sent to an address with `http://`, except on your own computer.
 - When a service says how long a limit lasts, LAXCODE waits that long or tells you, instead of trying again for nothing.
 
 ## 1.5.1 (2026-12-27)

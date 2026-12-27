@@ -18,6 +18,7 @@ from .config.manager import KEY_VARIABLES, ConfigManager
 from .core import extras
 from .core.agent import LaxcodeAgent, show_config, show_tools
 from .providers import PROVIDERS, Message, ProviderConfig, ProviderError, Router
+from .tools.base import visible
 
 COMMANDS = ("setup", "models", "tools", "config", "help", "version")
 KEY_PAGES = {
@@ -115,7 +116,7 @@ def setup(console: Console, manager: ConfigManager, run: Runner) -> int:
                 manager.save_api_key(provider, key)
     names = run(list_models(manager))
     if names:
-        console.print(Text("Models: " + ", ".join(names)))
+        console.print(Text(visible("Models: " + ", ".join(names))))
     default = c.model or (names[0] if names else None)
     c.model = Prompt.ask("Model", default=default, console=console) or ""
     manager.save()
@@ -174,7 +175,7 @@ def chat(console: Console, agent: LaxcodeAgent, run: Runner) -> None:
         except KeyboardInterrupt:
             console.print("\n[yellow]Stopped.[/yellow]")
         except ProviderError as e:
-            console.print(Text(str(e), style="red"))
+            console.print(Text(visible(str(e)), style="red"))
         console.print()
 
 
@@ -189,7 +190,7 @@ def change_extras(console: Console, manager: ConfigManager, words: list[str]) ->
             extras.change(console, manager, words[0], words[1:], agent._confirm)
         return 0
     except ProviderError as e:
-        console.print(Text(str(e), style="red"))
+        console.print(Text(visible(str(e)), style="red"))
         return 1
     except (KeyboardInterrupt, EOFError):
         console.print("\nStopped.")
@@ -243,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
             if command == "models":
                 for name in run(list_models(manager)):
                     mark = "  (in use)" if name == manager.config.model else ""
-                    console.print(Text(name + mark))
+                    console.print(Text(visible(name + mark)))
             elif command == "tools":
                 show_tools(console)
             elif command == "config":
@@ -264,7 +265,7 @@ def main(argv: list[str] | None = None) -> int:
             chat(console, agent, run)
         return 0
     except ProviderError as e:
-        console.print(Text(str(e), style="red"))
+        console.print(Text(visible(str(e)), style="red"))
         return 1
     except (KeyboardInterrupt, EOFError):
         console.print("\nStopped.")

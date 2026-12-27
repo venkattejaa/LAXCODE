@@ -13,6 +13,7 @@ from .base import (
     Tool,
     ToolParameter,
     ToolResult,
+    inside,
     looks_secret,
     register_tool,
     short_path,
@@ -52,8 +53,11 @@ def walk(root: Path) -> Iterator[Path]:
         names[:] = sorted(n for n in names if n not in SKIP)
         for name in sorted(files):
             path = Path(folder, name)
-            if path.resolve().is_relative_to(workspace):  # a link can point anywhere
-                yield path
+            try:
+                inside(workspace, str(path))  # a link can point anywhere
+            except (ValueError, OSError):
+                continue
+            yield path
 
 
 @register_tool
@@ -171,12 +175,14 @@ class GlobTool(Tool):
             if not root.is_dir():
                 return ToolResult.fail(f"Not a folder: {path}")
             workspace = Path.cwd().resolve()
-            found = [
-                match
-                for match in root.glob(pattern)
-                if match.resolve().is_relative_to(workspace)
-                and not SKIP & set(match.relative_to(root).parts)
-            ]
+            found = []
+            for match in root.glob(pattern):
+                try:
+                    inside(workspace, str(match))
+                except ValueError:
+                    continue
+                if not SKIP & set(match.relative_to(root).parts):
+                    found.append(match)
         except (ValueError, OSError, NotImplementedError, IndexError) as e:
             return ToolResult.fail(str(e) or f"Bad pattern: {pattern}")
         names = sorted(

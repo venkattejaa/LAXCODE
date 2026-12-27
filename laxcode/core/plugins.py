@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from ..providers import ProviderError
-from ..tools.base import Tool, ToolParameter, ToolResult
+from ..tools.base import Tool, ToolParameter, ToolResult, find_program, inside
 from .servers import PROJECT_FILE, problem_with, read_file
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,60}")
@@ -57,10 +57,10 @@ class Plugin:
 
 def _inside(folder: Path, name: str) -> Path:
     """A path in a folder. Raises ValueError if it leads out of it."""
-    path = (folder / name).resolve()
-    if not path.is_relative_to(folder.resolve()):
-        raise ValueError(f"{name} leads out of {folder.name}")
-    return path
+    try:
+        return inside(folder.resolve(), name)
+    except ValueError:
+        raise ValueError(f"{name} leads out of {folder.name}") from None
 
 
 def read_page(path: Path, name: str) -> Page:
@@ -225,12 +225,12 @@ def _remove(folder: Path) -> None:
 
 
 def _git() -> str:
-    """Git by its full path, because Windows would look in the current folder first"""
-    name = "git.exe" if os.name == "nt" else "git"
-    for folder in os.environ.get("PATH", "").split(os.pathsep):
-        if os.path.isabs(folder) and os.path.isfile(path := os.path.join(folder, name)):
-            return path
-    raise ProviderError("Git was not found. Install it first, or give the folder of the plugin.")
+    try:
+        return find_program("git.exe" if os.name == "nt" else "git")
+    except FileNotFoundError:
+        raise ProviderError(
+            "Git was not found. Install it first, or give the folder of the plugin."
+        ) from None
 
 
 @contextlib.contextmanager

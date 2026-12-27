@@ -10,6 +10,7 @@ from rich.text import Text
 
 from ..config.manager import ConfigManager
 from ..providers import ProviderError
+from ..tools.base import visible
 from . import plugins
 from .servers import Server, ServerError, Servers
 
@@ -63,7 +64,7 @@ def show_servers(console: Console, servers: Servers) -> None:
             line.append(f", {len(s.specs)} tools")
         line.append(f"  ({s.source})", style="dim")
         if s.error:
-            line.append(f"  {s.error}")
+            line.append(f"  {visible(s.error)}")
         console.print(line)
     if not servers.all:
         console.print("There are no MCP servers yet. They give LAXCODE more tools.")
@@ -88,15 +89,15 @@ def _change_servers(console: Console, manager: ConfigManager, words: list[str]) 
 def _show_plugins(console: Console, manager: ConfigManager) -> None:
     found, problems = plugins.load(manager.config_dir, Path.cwd())
     for p in found:
-        line = Text(f"{p.name or '(yours)'} {p.version}".strip(), style="bold")
-        line.append(f"  {p.description}" if p.description else "", style="not bold")
+        line = Text(visible(f"{p.name or '(yours)'} {p.version}".strip()), style="bold")
+        line.append(f"  {visible(p.description)}" if p.description else "", style="not bold")
         console.print(line)
         parts = [("commands", [f"/{c}" for c in p.commands]), ("skills", p.skills)]
         for kind, names in [*parts, ("MCP servers", p.servers)]:
             if names:
                 console.print(Text(f"  {kind}: {', '.join(names)}", style="dim"))
     for problem in problems:
-        console.print(Text(problem, style="yellow"))
+        console.print(Text(visible(problem), style="yellow"))
     if not found:
         console.print("There are no plugins yet. They bring commands, skills and MCP servers.")
     console.print(Text(f"Change them with: {HELP['plugins']}", style="dim"))
@@ -131,7 +132,7 @@ def _change_plugins(
         servers.remember(Server(name, raw, p.name, target), True)
     console.print(f"Added {p.name}.")
     for problem in p.problems:
-        console.print(Text(problem, style="yellow"))
+        console.print(Text(visible(problem), style="yellow"))
 
 
 def change(

@@ -16,9 +16,10 @@ from .base import (
     short_path,
     workspace_path,
 )
-from .file_tools import load_text, save_text
+from .file_tools import load_text, save_text, walk
 from .shell_tools import python, run_process
 
+RUFF_FILES = ("ruff.toml", ".ruff.toml", "pyproject.toml")
 HEADER = re.compile(r"@@(?: -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))?)? @@")
 
 
@@ -171,11 +172,25 @@ class CodeLinterTool(Tool):
 
     def needs_approval(self, args: dict[str, Any]) -> bool:
         # ruff shows the lines it complains about
-        return bool(args.get("fix")) or looks_secret(args["file_path"])
+        return bool(args.get("fix")) or looks_secret(args["file_path"]) or bool(self._leads_away())
+
+    @staticmethod
+    def _leads_away() -> str:
+        """The project's settings for ruff, if they may name a file anywhere, also on another computer"""
+        for path in walk(Path.cwd().resolve()):
+            if path.name in RUFF_FILES:
+                try:
+                    if re.search(rb"extend[\"']?\s*=|\\[uU]", path.read_bytes()):
+                        return short_path(str(path))
+                except OSError:
+                    pass
+        return ""
 
     def preview(self, args: dict[str, Any]) -> str:
         fix = "--fix " if args.get("fix") else ""
         warning = f"\n{SECRET_WARNING}" if looks_secret(args["file_path"]) else ""
+        if away := self._leads_away():
+            warning += f"\n{away} makes ruff read another file. Look at its line with extend first."
         return f"ruff check {fix}{short_path(args['file_path'])}{warning}"
 
     async def execute(self, file_path: str, fix: bool = False) -> ToolResult:

@@ -18,6 +18,73 @@ SECRET = re.compile(
 )
 SECRET_WARNING = "This file may hold passwords or keys. Its text would be sent to your AI provider."
 SAFE_SAMPLE = re.compile(r"\.env\.(example|sample|template)", re.I)
+# Letters or symbols for Unicode, but nobody can see them. Two that ordinary emoji have are left out.
+UNSEEN = {
+    0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0,
+    *range(0x180B, 0x1810), *range(0xFE00, 0xFE0E), *range(0xE0100, 0xE01F0),
+}  # fmt: skip
+
+
+def visible(text: str) -> str:
+    """Show hidden characters, so text can't disguise what it does or control the terminal. A long
+    gap of empty lines becomes a note, because it could push something out of sight."""
+    text = "".join(
+        c if c in "\n\t" or (c.isprintable() and ord(c) not in UNSEEN) else f"<{ord(c):#x}>"
+        for c in text
+    )
+    return re.sub(
+        r"\n(?:[^\S\n]*\n){5,}", lambda m: f"\n<{m.group().count(chr(10)) - 1} empty lines>\n", text
+    )
+
+
+def find_program(name: str) -> str:
+    """The full path of a program. Raises FileNotFoundError.
+
+    Windows would look in the current folder first, so a project could bring its own npx or git."""
+    if os.path.dirname(name):
+        return name
+    endings = [""]
+    if os.name == "nt":
+        known = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").lower().split(";")
+        endings = [""] if os.path.splitext(name)[1].lower() in known else known
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        for ending in endings if os.path.isabs(folder) else []:
+            path = os.path.join(folder, name + ending)
+            if os.path.isfile(path) and (os.name == "nt" or os.access(path, os.X_OK)):
+                return path
+    raise FileNotFoundError(name)
+
+
+def on_network(text: str) -> bool:
+    """Whether Windows would contact another computer for this path, and show it who the user is"""
+    text = text.replace("/", "\\")
+    if text.startswith(("\\\\?\\", "\\\\.\\")) and text[4:8].upper() != "UNC\\":
+        return False
+    return os.name == "nt" and text.startswith("\\\\")
+
+
+def _link_to_network(path: Path, root: Path, more: int = 8) -> bool:
+    for part in [path, *path.parents]:
+        if part == root or not part.is_relative_to(root):
+            return False
+        if os.path.islink(part):
+            target = os.readlink(part)
+            return on_network(target) or (
+                more > 0 and _link_to_network(part.parent / target, root, more - 1)
+            )
+    return False
+
+
+def inside(root: Path, text: str) -> Path:
+    """The full path, if it is in this folder. Raises ValueError, before anything is opened."""
+    if on_network(text) and not text.lower().startswith(str(root).lower() + os.sep):
+        raise ValueError(f"Security error: {text} is on another computer")
+    if os.name == "nt" and _link_to_network(root / text, root):
+        raise ValueError(f"Security error: {text} is a link to another computer")
+    path = (root / text).resolve()
+    if not path.is_relative_to(root):
+        raise ValueError(f"Security error: {text} is outside the workspace {root}")
+    return path
 
 
 def workspace_path(text: str) -> Path:
@@ -25,10 +92,7 @@ def workspace_path(text: str) -> Path:
     root = Path.cwd().resolve()
     if os.name == "nt" and ":" in os.path.splitdrive(text)[1]:  # file.txt:hidden is another file
         raise ValueError(f"Not a file path: {text}")
-    path = (root / text).resolve()
-    if not path.is_relative_to(root):
-        raise ValueError(f"Security error: {text} is outside the workspace {root}")
-    return path
+    return inside(root, text)
 
 
 def short_path(text: str) -> str:

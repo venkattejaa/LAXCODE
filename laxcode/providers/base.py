@@ -12,6 +12,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from email.utils import mktime_tz, parsedate_tz
 from typing import Any
+from urllib.parse import urlsplit
 
 import aiohttp
 
@@ -117,6 +118,15 @@ class Provider(abc.ABC):
     def __init__(self, config: ProviderConfig):
         self.config = config
         self.base_url = (config.base_url or self.default_base_url).rstrip("/")
+        parts = urlsplit(self.base_url)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ProviderError(f"{self.base_url} is not an address. It must begin with https://")
+        here = parts.hostname in ("localhost", "127.0.0.1", "::1")
+        if config.api_key and parts.scheme == "http" and not here:
+            raise ProviderError(
+                f"Your key is not sent to {self.base_url}, because anyone on the way can read http. "
+                "Use an address that begins with https://"
+            )
         self.session: aiohttp.ClientSession | None = None
 
     @property

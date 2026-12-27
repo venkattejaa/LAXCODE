@@ -13,6 +13,9 @@ from .base import Tool, ToolParameter, ToolResult, register_tool, short_path, wo
 from .file_tools import SKIP
 
 WINDOWS = sys.platform == "win32"
+# With this, cmd.exe runs a program from the current folder only if it is meant, as in .\\build.bat. Or
+# else "git status" would run a git.bat that somebody put in the project.
+NOT_FROM_HERE = "NoDefaultCurrentDirectoryInExePath"
 _START = r"(?:^|[;&|(\n]\s*|\bsudo\s+)"  # where a new command begins
 _END = r"\s*(?:$|[;&|)\n])"
 _ROOTS = r"[\"']?(?:/|~|\.|\.\.|\*|\$HOME|[a-z]:[\\/]?|\\|%userprofile%)[\"']?(?:[\\/]?\*)?/?"
@@ -58,6 +61,7 @@ def _environment() -> dict[str, str]:
     Store's, and that it prints at once, so that a stopped program has shown where it was."""
     env = {"PYTHONUNBUFFERED": "1", **os.environ}
     if WINDOWS:
+        env[NOT_FROM_HERE] = "1"
         folders, real = env.get("PATH", "").split(os.pathsep), os.path.dirname(python())
         first = next((f for f in folders if os.path.lexists(os.path.join(f, "python.exe"))), None)
         if first != real:
@@ -160,6 +164,11 @@ class BashTool(Tool):
     description = (
         f"Run a shell command with {'cmd.exe on Windows' if WINDOWS else '/bin/sh'}. The user is "
         "asked first. It gets no keyboard input. For Python tests, use run_tests instead."
+        + (
+            " A program in the current folder needs .\\ in front, as in .\\gradlew."
+            if WINDOWS
+            else ""
+        )
     )
     parameters = [
         ToolParameter("command", "string", "The command"),

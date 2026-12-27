@@ -30,6 +30,7 @@ from ..tools.base import (
     get_registry,
     looks_secret,
     short_path,
+    visible,
     workspace_path,
 )
 from ..tools.file_tools import load_text
@@ -67,11 +68,6 @@ MAX_RESULT = 20_000  # characters of one tool result that the model gets to see
 CUT_OFF = ("length", "max_tokens", FULL)
 REFUSED = f"{SAID_NO} Do not try again or work around it. Ask what they want instead."
 NO_TERMINAL = "Refused: there is no terminal to ask the user on. They can allow it with --yes."
-
-
-def visible(text: str) -> str:
-    """Show hidden control characters, so text can't disguise what it does."""
-    return "".join(c if c in "\n\t" or c.isprintable() else f"<{ord(c):#x}>" for c in text)
 
 
 class Tail:
@@ -434,7 +430,7 @@ class LaxcodeAgent:
         else:
             line = Text("failed  ", style="red")
         line.append(
-            f"{call.name} {visible(shorten(str(about), 120))}".replace("\n", " "), style="dim"
+            visible(f"{call.name} {shorten(str(about), 120)}").replace("\n", " "), style="dim"
         )
         self.console.print(line)
         if not result.success and result.error != REFUSED:
