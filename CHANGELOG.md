@@ -1,0 +1,41 @@
+# Changelog
+
+## 1.3.0 (2026-12-27)
+
+Every NVIDIA model that 1.2.0 offered has been retired, so 1.2.0 no longer works. This version does, and most
+of the code is new.
+
+**Now it asks first**
+
+- Changing a file, running a command or the tests, and reading files that usually hold keys all need your yes.
+  You see the exact change or command. Before, commands and edits ran without asking.
+- Every tool stays inside the project folder. Before, searching and listing did not, and a folder whose name
+  started the same as the project's was also open.
+
+**Models**
+
+- `laxcode models` shows what your provider offers right now, and `laxcode setup` checks your choice.
+- Local models through Ollama, LM Studio and other OpenAI-compatible servers.
+- Claude can use tools. OpenAI models get the conversation in the correct form.
+- Busy servers are tried again, and errors say what to do.
+
+**Fixed**
+
+- `apply_diff` could put lines in the wrong place or keep the marks of the diff. Now a diff is applied only if
+  every part fits.
+- `edit` could replace a whole file when asked to create it, and changed Windows line endings.
+- `grep` only searched a few kinds of files.
+- A command that took too long kept running in the background.
+- Ctrl+C stops the task and keeps the conversation. The end of input no longer makes an endless loop.
+- Conversations are saved and can be continued with `/resume`.
+
+**Removed**
+
+- The animations, and eight packages that were installed but not needed.
+- Python 3.9, which never worked.
+
+## 1.2.0 (2026-04-27)
+
+- New tools: `apply_diff`, `run_tests` and `lint`.
+- `edit` can create files.
+- Fixes for Windows terminals.

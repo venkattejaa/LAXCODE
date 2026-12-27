@@ -1,91 +1,56 @@
-# Contributing to LAXCODE
+# Contributing
 
-Thank you for your interest in contributing to LAXCODE! We welcome contributions from the community.
+Bug reports, ideas and pull requests are welcome. For a larger change, please open an issue first so we can
+agree on it.
 
-## How to Contribute
-
-### Reporting Bugs
-
-If you find a bug, please open an issue on GitHub with:
-- A clear description of the problem
-- Steps to reproduce
-- Expected behavior
-- Actual behavior
-- Your environment (OS, Python version, etc.)
-
-### Suggesting Features
-
-We welcome feature suggestions! Please open an issue with:
-- A clear description of the feature
-- Why it would be useful
-- Any implementation ideas you have
-
-### Pull Requests
-
-1. Fork the repository
-2. Create a new branch: `git checkout -b feature/my-feature`
-3. Make your changes
-4. Run tests: `pytest`
-5. Commit your changes: `git commit -am 'Add my feature'`
-6. Push to your branch: `git push origin feature/my-feature`
-7. Open a Pull Request
-
-## Development Setup
+## Set up
 
 ```bash
-# Clone your fork
-git clone https://github.com/YOUR_USERNAME/LAXCODE.git
+git clone https://github.com/venkattejaa/LAXCODE.git
 cd LAXCODE
-
-# Create virtual environment
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-
-# Install in development mode
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
+```
 
-# Run tests
+## Before a pull request
+
+```bash
+ruff check .
+ruff format .
 pytest
 ```
 
-## Code Style
+The tests need no API key: they use stand-in servers. Please add a test that fails without your change. Never
+put a destructive command in a test in a way that could run it.
 
-- Follow PEP 8
-- Use type hints
-- Write docstrings
-- Keep functions small and focused
+## A new tool
 
-## Adding New Tools
-
-1. Create a new class in `laxcode/tools/`
-2. Inherit from `Tool` base class
-3. Define `name`, `description`, `parameters`
-4. Implement `execute()` method
-5. Register with `@register_tool` decorator
-
-Example:
+Add a class to a file in `laxcode/tools/` and import it in `laxcode/tools/__init__.py`:
 
 ```python
-from laxcode.tools.base import Tool, ToolResult, ToolParameter, register_tool
-
 @register_tool
-class MyTool(Tool):
-    name = "my_tool"
-    description = "My custom tool"
-    parameters = [
-        ToolParameter(name="arg", type="string", description="Argument")
-    ]
-    
-    async def execute(self, arg: str) -> ToolResult:
-        return ToolResult.ok(output=f"Result: {arg}")
+class CountTool(Tool):
+    """Count lines"""
+
+    name = "count"
+    description = "Count the lines of a text file in the workspace."
+    parameters = [ToolParameter("file_path", "string", "Path of the file")]
+
+    async def execute(self, file_path: str) -> ToolResult:
+        try:
+            return ToolResult.ok(str(len(load_text(workspace_path(file_path)).splitlines())))
+        except (ValueError, OSError) as e:
+            return ToolResult.fail(str(e))
 ```
 
-## Adding New Providers
+- Every path goes through `workspace_path`.
+- A tool that changes something or runs a program sets `dangerous = True`. Its `preview` has to show the user
+  everything that matters.
 
-1. Create a new class in `laxcode/providers/`
-2. Inherit from `Provider` base class
-3. Implement `chat()`, `chat_stream()`, `get_available_models()`
+## A new provider
 
-## License
+If it speaks OpenAI's format, a subclass of `CompatibleProvider` with a label and an address is enough (see
+`nvidia_nim.py`). Otherwise write `chat` and `_headers` (see `anthropic.py`). Add it to `PROVIDERS`.
 
-By contributing to LAXCODE, you agree that your contributions will be licensed under the MIT License.
+By contributing you agree that your work is published under the [MIT license](LICENSE).
