@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from typing import Any
 
 from .base import Message, Provider, ProviderError, Response, ToolCall
@@ -73,11 +74,11 @@ class OpenAIProvider(Provider):
             message = choice["message"]
             calls = [
                 ToolCall(
-                    c.get("id") or f"call_{i}",
+                    c.get("id") or f"call_{uuid.uuid4().hex[:12]}",
                     c["function"]["name"],
                     read_arguments(c["function"].get("arguments")),
                 )
-                for i, c in enumerate(message.get("tool_calls") or [])
+                for c in message.get("tool_calls") or []
             ]
             text = message.get("content") or ""
             # Some models put their private thinking in front of the answer.

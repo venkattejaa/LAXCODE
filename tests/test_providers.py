@@ -135,6 +135,26 @@ async def test_the_model_list_leaves_out_models_that_cannot_chat(connect):
     assert await provider.list_models() == ["a/chat", "b/chat"]
 
 
+async def test_claude_can_go_on_with_a_conversation_from_another_provider(connect):
+    provider, seen = await connect("anthropic", {"content": [], "stop_reason": "end_turn"})
+    calls = [ToolCall("functions.read:0", "read", {"file_path": "x"}), ToolCall("b", "glob", None)]
+    await provider.chat(
+        [
+            Message("system", "be good"),
+            Message("user", "one"),
+            Message("assistant", "Looking.", tool_calls=calls),
+            Message("tool", "text of x", tool_call_id="functions.read:0"),
+            Message("tool", "Error: bad", tool_call_id="b"),
+            Message("user", "two"),
+        ]
+    )
+    _, answer, results = seen[0][3]["messages"]
+    assert [b["type"] for b in answer["content"]] == ["text", "tool_use", "tool_use"]
+    assert [b["input"] for b in answer["content"][1:]] == [{"file_path": "x"}, {}]
+    ids = [b["id"] for b in answer["content"][1:]]
+    assert ids == [b["tool_use_id"] for b in results["content"][:2]] == ["functions_read_0", "b"]
+
+
 async def test_claude_gets_its_own_form_and_its_answers_back_unchanged(connect):
     blocks = [
         {"type": "thinking", "thinking": "", "signature": "s"},

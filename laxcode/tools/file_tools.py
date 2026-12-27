@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .base import (
+    SECRET_WARNING,
     Tool,
     ToolParameter,
     ToolResult,
@@ -71,10 +72,7 @@ class FileReadTool(Tool):
         return looks_secret(args["file_path"])
 
     def preview(self, args: dict[str, Any]) -> str:
-        return (
-            f"{short_path(args['file_path'])}\nThis file may hold passwords or keys. "
-            "Its text would be sent to your AI provider."
-        )
+        return f"{short_path(args['file_path'])}\n{SECRET_WARNING}"
 
     async def execute(self, file_path: str, offset: int = 1, limit: int = 2000) -> ToolResult:
         try:
@@ -176,7 +174,8 @@ class GlobTool(Tool):
             found = [
                 match
                 for match in root.glob(pattern)
-                if match.resolve().is_relative_to(workspace) and not SKIP & set(match.parts)
+                if match.resolve().is_relative_to(workspace)
+                and not SKIP & set(match.relative_to(root).parts)
             ]
         except (ValueError, OSError, NotImplementedError, IndexError) as e:
             return ToolResult.fail(str(e) or f"Bad pattern: {pattern}")

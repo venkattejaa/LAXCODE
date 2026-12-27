@@ -8,7 +8,16 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .base import Tool, ToolParameter, ToolResult, register_tool, short_path, workspace_path
+from .base import (
+    SECRET_WARNING,
+    Tool,
+    ToolParameter,
+    ToolResult,
+    looks_secret,
+    register_tool,
+    short_path,
+    workspace_path,
+)
 from .file_tools import load_text, save_text
 from .shell_tools import WINDOWS, run_process
 
@@ -162,7 +171,7 @@ class TestRunnerTool(Tool):
         except (ValueError, OSError) as e:
             return ToolResult.fail(str(e))
         if code is None:
-            return ToolResult.fail("The tests were stopped after 10 minutes.")
+            return ToolResult.fail(output)
         return ToolResult.ok(f"{output}\n(exit code {code})", passed=code == 0, exit_code=code)
 
 
@@ -178,22 +187,33 @@ class CodeLinterTool(Tool):
     ]
 
     def needs_approval(self, args: dict[str, Any]) -> bool:
-        return bool(args.get("fix"))
+        # ruff shows the lines it complains about
+        return bool(args.get("fix")) or looks_secret(args["file_path"])
 
     def preview(self, args: dict[str, Any]) -> str:
-        return f"ruff check --fix {short_path(args['file_path'])}"
+        fix = "--fix " if args.get("fix") else ""
+        warning = f"\n{SECRET_WARNING}" if looks_secret(args["file_path"]) else ""
+        return f"ruff check {fix}{short_path(args['file_path'])}{warning}"
 
     async def execute(self, file_path: str, fix: bool = False) -> ToolResult:
         try:
             path = str(workspace_path(file_path))
             program = python()
-            command = [program, "-m", "ruff", "check", *(["--fix"] if fix else []), path]
+            command = [
+                program,
+                "-m",
+                "ruff",
+                "check",
+                "--no-cache",
+                *(["--fix"] if fix else []),
+                path,
+            ]
             # Not in the workspace: "python -m" would run a file there that is called ruff.py.
             code, output = await run_process(command, Path(program).parent, 60)
         except (ValueError, OSError) as e:
             return ToolResult.fail(str(e))
         if code is None:
-            return ToolResult.fail("ruff was stopped after 60 seconds.")
+            return ToolResult.fail(output)
         if "No module named ruff" in output:
             return ToolResult.fail("ruff is not installed. Install it with: pip install ruff")
         return ToolResult.ok(output, exit_code=code, issues_found=code != 0)

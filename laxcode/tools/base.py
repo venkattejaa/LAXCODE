@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import abc
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -12,15 +13,18 @@ TYPES = {"string": str, "integer": int, "boolean": bool}
 # Files that usually hold passwords or keys. Reading one would send it to the AI provider.
 SECRET = re.compile(
     r"\.env(\..+)?|id_(rsa|dsa|ecdsa|ed25519)|.+\.(pem|key|p12|pfx|keystore|jks)"
-    r"|credentials(\.json)?|secrets?\.(json|ya?ml|toml)|\.netrc|\.npmrc|\.pypirc",
+    r"|\.envrc|.+_key\.txt|\.git-credentials|credentials(\.json)?|secrets?\.(json|ya?ml|toml)|\.netrc|\.npmrc|\.pypirc",
     re.I,
 )
+SECRET_WARNING = "This file may hold passwords or keys. Its text would be sent to your AI provider."
 SAFE_SAMPLE = re.compile(r"\.env\.(example|sample|template)", re.I)
 
 
 def workspace_path(text: str) -> Path:
     """The full path, if it is inside the folder LAXCODE was started in. Raises ValueError."""
     root = Path.cwd().resolve()
+    if os.name == "nt" and ":" in os.path.splitdrive(text)[1]:  # file.txt:hidden is another file
+        raise ValueError(f"Not a file path: {text}")
     path = (root / text).resolve()
     if not path.is_relative_to(root):
         raise ValueError(f"Security error: {text} is outside the workspace {root}")
@@ -36,8 +40,13 @@ def short_path(text: str) -> str:
 
 
 def looks_secret(path: str | Path) -> bool:
-    name = Path(path).name
-    return bool(SECRET.fullmatch(name)) and not SAFE_SAMPLE.fullmatch(name)
+    """Whether a file usually holds keys, by its name and by the name of the file a link leads to"""
+    names = {Path(path).name}
+    try:
+        names.add(workspace_path(str(path)).name)
+    except (ValueError, OSError):
+        pass
+    return any(SECRET.fullmatch(n) and not SAFE_SAMPLE.fullmatch(n) for n in names)
 
 
 @dataclass

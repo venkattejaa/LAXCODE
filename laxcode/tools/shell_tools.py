@@ -19,7 +19,7 @@ _ROOTS = r"[\"']?(?:/|~|\.|\.\.|\*|\$HOME|[a-z]:[\\/]?|\\|%userprofile%)[\"']?(?
 # A second line of defence: these are refused even if the user says yes by mistake.
 BLOCKED = {
     "deletes a whole disk, home or project folder": (
-        rf"{_START}rm\s+(?=[^;&|\n]*-\w*r)(?:-\S+\s+)+(?:\S+\s+)*{_ROOTS}{_END}"
+        rf"{_START}rm[ \t]+(?=[^;&|\n]*-\w*r)(?:-\S+[ \t]+)+(?:[^\s;&|]+[ \t]+)*{_ROOTS}{_END}"
         rf"|{_START}(?:rd|rmdir|del|erase)\s+(?=[^;&|\n]*/s\b)(?:/\w\s+)+{_ROOTS}{_END}"
     ),
     "formats a disk": rf"{_START}(?:mkfs\b|format(?:\.com)?\s+[a-z]:)",
@@ -39,9 +39,10 @@ def blocked(command: str) -> str | None:
 
 
 async def run_process(argv: list[str] | str, cwd: Path, seconds: float) -> tuple[int | None, str]:
-    """Run a program, or a shell command if given a string. Returns (None, ...) if it took too long.
+    """Run a program, or a shell command if given a string. Returns its exit code and output, or
+    None and what happened if it took too long.
 
-    It gets no keyboard, so it can't wait for an answer, and everything it started ends with it.
+    It gets no keyboard, so it can't wait for an answer.
     """
     options = {
         "stdin": asyncio.subprocess.DEVNULL,
@@ -54,18 +55,28 @@ async def run_process(argv: list[str] | str, cwd: Path, seconds: float) -> tuple
         process = await asyncio.create_subprocess_shell(argv, **options)
     else:
         process = await asyncio.create_subprocess_exec(*argv, **options)
+    output = None
     try:
         output, _ = await asyncio.wait_for(process.communicate(), timeout=seconds)
     except asyncio.TimeoutError:
-        return None, ""
+        if WINDOWS and process.returncode is not None:
+            return None, (
+                f"The command ended, but a program it started was still running after {seconds} "
+                "seconds and may still be."
+            )
+        return None, f"Stopped after {seconds} seconds."
     finally:
-        if process.returncode is None:
+        if output is None:
             await _stop(process)
+            process._transport.close()  # asyncio has no public way to let go of the output
     return process.returncode, output.decode("utf-8", errors="replace").replace("\r\n", "\n")
 
 
 async def _stop(process: asyncio.subprocess.Process) -> None:
-    """End a program and everything it started"""
+    """End a program and everything it started. On Windows, what it started can only be found
+    while the program itself is running."""
+    if WINDOWS and process.returncode is not None:
+        return
     if WINDOWS:
         # The full path, because Windows looks for programs in the current folder first.
         taskkill = os.path.join(os.environ["SYSTEMROOT"], "System32", "taskkill.exe")
@@ -111,7 +122,7 @@ class BashTool(Tool):
         except (ValueError, OSError) as e:
             return ToolResult.fail(str(e))
         if code is None:
-            return ToolResult.fail(f"Stopped after {timeout} seconds.")
+            return ToolResult.fail(output)
         if code != 0:
             return ToolResult.fail(f"Exit code {code}\n{output}", return_code=code)
         return ToolResult.ok(output or "(no output)", return_code=0)

@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from .base import Message, Provider, ProviderError, Response, ToolCall
+
+
+def _id(text: str) -> str:
+    """Claude accepts only these characters. Other providers also use dots and colons."""
+    return re.sub(r"[^a-zA-Z0-9_-]", "_", text)
 
 
 class AnthropicProvider(Provider):
@@ -21,11 +27,17 @@ class AnthropicProvider(Provider):
     def _blocks(m: Message) -> tuple[str, list[dict[str, Any]]]:
         if m.role == "tool":
             return "user", [
-                {"type": "tool_result", "tool_use_id": m.tool_call_id, "content": m.content}
+                {"type": "tool_result", "tool_use_id": _id(m.tool_call_id), "content": m.content}
             ]
         if m.role == "assistant" and m.raw:
             return "assistant", m.raw  # exactly as it came, including the thinking
-        return m.role, [{"type": "text", "text": m.content}] if m.content.strip() else []
+        blocks: list[dict[str, Any]] = []
+        if m.content.strip():
+            blocks.append({"type": "text", "text": m.content})
+        for c in m.tool_calls:  # from a conversation that began with another provider
+            use = {"type": "tool_use", "id": _id(c.id), "name": c.name, "input": c.arguments or {}}
+            blocks.append(use)
+        return m.role, blocks
 
     def _body(self, messages: list[Message], tools: list[dict] | None) -> dict[str, Any]:
         turns: list[dict[str, Any]] = []

@@ -9,6 +9,7 @@ import pytest
 from laxcode.tools import get_registry, shell_tools
 from laxcode.tools.base import ToolResult, looks_secret
 from laxcode.tools.diff_tool import python
+from laxcode.tools.shell_tools import WINDOWS
 
 
 async def use(name, **args) -> ToolResult:
@@ -94,6 +95,24 @@ def test_ordinary_files_do_not(name):
     assert not get_registry().get("read").needs_approval({"file_path": name})
 
 
+async def test_another_name_for_a_file_with_keys_does_not_skip_the_question(work):
+    (work / ".env").write_text("PASSWORD=hunter2\n")
+    names = [".laxcode/nvidia_key.txt"]
+    try:
+        (work / "notes.txt").symlink_to(work / ".env")
+        names.append("notes.txt")
+    except OSError:  # Windows allows links only to some users
+        assert WINDOWS
+    if WINDOWS:
+        names += [".env.", ".env ", ".ENV"]
+        assert not (await use("read", file_path=".env::$DATA")).success
+        assert not (await use("read", file_path="new.txt:hidden")).success
+    for name in names:
+        assert get_registry().get("read").needs_approval({"file_path": name}), name
+    assert get_registry().get("lint").needs_approval({"file_path": ".env"})
+    assert "hunter2" not in (await use("grep", pattern="PASSWORD")).output
+
+
 # Editing
 
 
@@ -132,6 +151,14 @@ async def test_grep_finds_text_but_skips_keys_and_other_peoples_code(work):
     assert "Invalid pattern" in (await use("grep", pattern="(")).error
 
 
+async def test_glob_works_in_a_project_kept_in_a_folder_called_venv(work, monkeypatch):
+    (work / "venv" / "app").mkdir(parents=True)
+    (work / "venv" / "app" / "a.py").write_text("x")
+    assert (await use("glob", pattern="**/*.py")).output == "Nothing matches"
+    monkeypatch.chdir(work / "venv" / "app")
+    assert (await use("glob", pattern="*.py")).output == "a.py"
+
+
 async def test_glob_and_view(work):
     (work / "src").mkdir()
     (work / "src" / "a.py").write_text("x")
@@ -159,6 +186,17 @@ async def test_a_slow_command_is_stopped_with_everything_it_started(work):
     assert not (work / "late.txt").exists()
 
 
+async def test_what_a_finished_command_left_running(work):
+    if WINDOWS:  # it can't be found any more, so the user hears about it
+        code, text = await shell_tools.run_process("start /b ping -n 4 127.0.0.1", work, 1)
+        assert code is None and "may still be" in text
+        return
+    code, text = await shell_tools.run_process("(sleep 2; touch late.txt) &", work, 1)
+    assert code is None and "Stopped" in text
+    await asyncio.sleep(2)
+    assert not (work / "late.txt").exists()
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -166,7 +204,7 @@ async def test_a_slow_command_is_stopped_with_everything_it_started(work):
         "cd x && rm -rf ~/", "rm -rf $HOME", 'rm -rf "/"', "rd /s /q C:\\", "del /f /s /q C:\\*",
         "mkfs.ext4 /dev/sda1", "format c:", "dd if=/dev/zero of=/dev/sda", "echo x > /dev/sda",
         "shutdown -h now", "sleep 1; reboot", "init 0", "reg delete HKLM\\X", ":(){ :|:& };:",
-        "echo a\nrm -rf /",
+        "echo a\nrm -rf /", "rm -rf build .", "rm -rf build /; ls",
     ],
 )  # fmt: skip
 async def test_destructive_commands_are_refused_without_running(work, no_programs, command):
@@ -179,7 +217,8 @@ async def test_destructive_commands_are_refused_without_running(work, no_program
     [
         "rm -rf build", "rm -rf ./dist", "rm -rf /tmp/work", "rm notes.txt", "npm run format src",
         "ruff format .", "git log --format medium", "python halt.py", "grep -r shutdown .",
-        "rd /s /q build", "dd if=a.img of=b.img", "ls > /dev/null", "echo asphalt",
+        "rm -rf dist && pytest .", "rm -rf build && cd ..", "rm -rf dist; ruff check .",
+        "rm -rf build\ncd ..", "rm -rf a | tee /", "rd /s /q build", "dd if=a.img of=b.img", "ls > /dev/null", "echo asphalt",
     ],
 )  # fmt: skip
 def test_normal_commands_are_not_refused(command):
