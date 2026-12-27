@@ -4,7 +4,6 @@
 - **Diff-based editing** with `apply_diff` tool - safer, reviewable changes using unified diff format
 - **Test runner** (`run_tests`) - automatically run pytest and iterate on failures
 - **Code linter** (`lint`) - integrated ruff support for style checking
-- **Moonshot Kimi provider** - support for kimi-k2.5, k1.6, and k2 models
 
 ### Bug Fixes
 - Fixed `edit` tool creating new files when `old_string=""` (was failing silently)
@@ -21,11 +20,4 @@
 - ASCII-safe terminal animations for cross-platform support
 
 ### Installation
-```bash
-pip install laxcode
-```
-
-Or upgrade:
-```bash
-pip install --upgrade laxcode
-```
+Install from source, as described in the [README](README.md).

@@ -25,7 +25,7 @@ We welcome feature suggestions! Please open an issue with:
 1. Fork the repository
 2. Create a new branch: `git checkout -b feature/my-feature`
 3. Make your changes
-4. Run tests: `python test_laxcode.py`
+4. Run tests: `pytest`
 5. Commit your changes: `git commit -am 'Add my feature'`
 6. Push to your branch: `git push origin feature/my-feature`
 7. Open a Pull Request
@@ -45,7 +45,7 @@ source venv/bin/activate  # On Windows: venv\Scripts\activate
 pip install -e ".[dev]"
 
 # Run tests
-python test_laxcode.py
+pytest
 ```
 
 ## Code Style

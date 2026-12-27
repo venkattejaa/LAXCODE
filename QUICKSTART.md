@@ -171,8 +171,8 @@ LAXCODE can use these tools automatically:
 
 - File operations are restricted to your workspace
 - Dangerous commands (like `rm -rf /`) are blocked
-- Shell commands require confirmation
-- API keys are stored securely (not in plain text in config)
+- Other shell commands run without asking, so use it only in a project you can restore
+- API keys are stored as plain text in `~/.laxcode/`, apart from the settings file
 
 ## 📊 Session Management
 
@@ -181,7 +181,7 @@ Sessions are automatically saved to `~/.laxcode/sessions/`
 - Each session has a unique ID
 - Conversation history is preserved
 - Token usage is tracked
-- Resume sessions with `/sessions` command
+- List saved sessions with the `/sessions` command
 
 ## 🎨 Animation Modes
 

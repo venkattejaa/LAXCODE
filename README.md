@@ -4,7 +4,7 @@
 
 ![Python](https://img.shields.io/badge/python-3.9+-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-yellow.svg)
-![Version](https://img.shields.io/badge/version-1.1.0-green.svg)
+![Version](https://img.shields.io/badge/version-1.2.0-green.svg)
 ![NVIDIA NIM](https://img.shields.io/badge/NVIDIA-NIM-76B900?logo=nvidia&logoColor=white)
 
 ---
@@ -19,7 +19,7 @@ Unlike most AI coding tools, **NVIDIA NIM support means you can run it completel
 
 ## Features
 
-- **Multi-provider** — NVIDIA NIM (free), OpenAI, Anthropic Claude, Moonshot Kimi
+- **Multi-provider** — NVIDIA NIM (free), OpenAI, Anthropic Claude
 - **File operations** — read, edit, glob patterns, directory view
 - **Diff-based editing** — unified diff patches for safer, reviewable changes
 - **Test execution** — run pytest and iterate on failures automatically
@@ -33,14 +33,6 @@ Unlike most AI coding tools, **NVIDIA NIM support means you can run it completel
 ---
 
 ## Installation
-
-### From PyPI (Recommended)
-
-```bash
-pip install laxcode
-```
-
-### From Source
 
 ```bash
 git clone https://github.com/venkattejaa/LAXCODE.git
@@ -116,7 +108,6 @@ laxcode "Write a FastAPI endpoint that returns a list of users"
 | Provider | Cost | Setup |
 |---|---|---|
 | NVIDIA NIM | **Free** | `laxcode setup` → select NIM |
-| Moonshot Kimi | **Free tier** | `export MOONSHOT_API_KEY=...` |
 | OpenAI | Paid | `export OPENAI_API_KEY=...` |
 | Anthropic | Paid | `export ANTHROPIC_API_KEY=...` |
 
@@ -125,14 +116,6 @@ laxcode "Write a FastAPI endpoint that returns a list of users"
 - `llama-3.1-8b` — fast, good for most tasks
 - `llama-3.1-70b` — higher quality, slower
 - `mistral-7b` — efficient
-
-**Recommended models via Moonshot Kimi:**
-
-- `kimi-k2.5` — excellent for coding, long context (256k)
-- `kimi-k1.6` — reasoning-focused for complex problems
-- `kimi-k2` — fast and efficient for most tasks
-
-**Note:** Kimi models (especially kimi-k2.5) are particularly well-suited for coding tasks due to their strong performance on code generation and understanding.
 
 ---
 
@@ -170,8 +153,8 @@ The terminal shows live state via the Laxmana AI animation system:
 ## Safety
 
 - File operations are restricted to the working directory
-- Destructive shell commands are blocked
-- API keys are stored in `~/.laxcode/` and never committed
+- A short list of destructive shell commands is blocked. Other commands run without asking, so use it only in a project you can restore
+- API keys you enter are stored as plain text in `~/.laxcode/`, outside your project
 
 ---
 
@@ -204,7 +187,6 @@ pip install -e .
 - Diff-based editing with `apply_diff` tool
 - Test runner (`run_tests`) for pytest integration
 - Code linter (`lint`) with ruff support
-- Moonshot Kimi provider support
 
 **Bug Fixes:**
 - Fixed file creation with empty `old_string`
@@ -228,7 +210,6 @@ See [RELEASE_NOTES.md](RELEASE_NOTES.md) for full details.
 Part of the [LAXMANA](https://github.com/venkattejaa) ecosystem — a 768M parameter multilingual LLM built from scratch.
 
 - GitHub: [@venkattejaa](https://github.com/venkattejaa)
-- Portfolio: [venkattejaa.github.io/portfolio](https://venkattejaa.github.io/portfolio)
 
 ---
 
