@@ -219,6 +219,12 @@ class LocalProvider(CompatibleProvider):
             self.checked = True
         return response
 
+    async def record_sizes(self) -> tuple[int, ...]:
+        # Ollama doesn't complain when something is too long. It forgets the start, so ask first. Other
+        # languages than English need up to a token for every one or two characters.
+        room = await self._room()
+        return (max(4000, min(40_000, (room - 2500) * 3 // 2)) if room else 12_000,)
+
     async def _room(self) -> int | None:
         """How many tokens Ollama gives the model, or None if this is another app"""
         names = (self.config.model, f"{self.config.model}:latest")

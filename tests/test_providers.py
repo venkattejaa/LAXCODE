@@ -9,6 +9,7 @@ from aiohttp.test_utils import TestServer
 
 from laxcode.providers import PROVIDERS, Message, ProviderConfig, ProviderError, ToolCall
 from laxcode.providers import openai as openai_module
+from laxcode.providers.openai import LocalProvider
 from laxcode.tools import get_registry
 
 KEY = "made-up-key-123"
@@ -396,3 +397,16 @@ async def test_a_long_answer_may_take_longer_than_the_limit(connect):
     provider, _ = await connect("nvidia", Stream(*said("abc"), end(), pause=2), timeout=0.3)
     with pytest.raises(ProviderError, match="did not answer within"):
         await provider.chat(HISTORY, None, lambda text: None)
+
+
+@pytest.mark.parametrize(
+    "room, size", [(None, 12_000), (4096, 4000), (16_000, 20_250), (131_072, 40_000)]
+)
+async def test_a_local_model_gets_a_record_that_fits(monkeypatch, room, size):
+    async def known(self):
+        return room
+
+    monkeypatch.setattr(LocalProvider, "_room", known)
+    assert await LocalProvider(ProviderConfig("m")).record_sizes() == (size,)
+    monkeypatch.undo()
+    assert await LocalProvider(ProviderConfig("m")).record_sizes() == (12_000,)  # nothing asked yet

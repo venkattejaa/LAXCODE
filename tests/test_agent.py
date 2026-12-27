@@ -9,15 +9,17 @@ from rich.console import Console
 
 from laxcode.config.manager import ConfigManager
 from laxcode.core import agent as agent_module
-from laxcode.core.agent import RECORD, LaxcodeAgent, shorten, visible
+from laxcode.core.agent import LaxcodeAgent, shorten, visible
 from laxcode.core.session import SessionStore
-from laxcode.providers import ProviderConfig, ProviderError, Response, ToolCall
+from laxcode.core.summary import record
+from laxcode.providers import Message, Provider, ProviderConfig, ProviderError, Response, ToolCall
 
 
 class Script:
     """A provider that gives prepared answers and keeps what it was sent"""
 
     label = "Script"
+    record_sizes = Provider.record_sizes
 
     def __init__(self, *replies):
         self.replies, self.sent, self.config = list(replies), [], ProviderConfig("m")
@@ -260,13 +262,43 @@ async def test_a_model_with_little_room_gets_a_shorter_record(make):
     full.too_long = True
     agent, script, _ = make(full, full, "NOTES")
     for _ in range(9):
-        agent.session.add(agent_module.Message("user", "long " * 1500))
+        agent.session.add(Message("user", "long " * 1500))
     with pytest.raises(ProviderError):
         await agent.process_message("last words")
     await agent.compact()
     first, second = [len(sent[1][1]) for sent in script.sent[1:]]
-    assert second < first < RECORD[0] + 100 and second < RECORD[1] + 100
+    assert second < 13_000 < 30_000 < first < 42_000
     assert "last words" in script.sent[2][1][1]
+
+
+@pytest.mark.parametrize("size", [40_000, 12_000, 5000])
+def test_rules_and_refusals_from_the_middle_are_never_left_out(size):
+    def step(n, name="read", result="text " * 400):
+        call = ToolCall(f"c{n}", name, {"file_path": f"file{n}.py"})
+        return [
+            Message("assistant", "", tool_calls=[call]),
+            Message("tool", result, tool_call_id=call.id),
+        ]
+
+    messages = [Message("user", "Build a shop."), *step(0, "edit", "Changed")]
+    for n in range(1, 40):
+        messages += step(n)
+    messages += [
+        Message("user", "Never touch red.txt." + " Because I say so." * 400),
+        *step(50, "bash", "Error: The user said no. Ask what they want."),
+    ]
+    for n in range(60, 100):
+        messages += step(n)
+    messages.append(Message("user", "Go on."))
+    assert sum(len(m.content) for m in messages[:80]) > 40_000
+
+    text = record(messages, size)
+    assert len(text) < size * 1.1
+    for part in ("Build a shop.", "Never touch red.txt.", "Go on."):
+        assert part in text
+    assert 'THE USER SAID NO TO bash:\n{"file_path": "file50.py"}' in text
+    assert "older steps left out. They changed file0.py." in text
+    assert "file99.py" in text and "file1.py" not in text  # the newest steps fill the rest
 
 
 async def test_nothing_to_sum_up(make):
@@ -385,5 +417,7 @@ async def test_ctrl_c_keeps_what_was_already_written(make, how):
 
 
 def test_long_and_hidden_text():
-    assert len(shorten("a" * 50_000)) < 21_000 and "left out" in shorten("a" * 50_000)
+    assert len(shorten("a" * 50_000, 20_000)) < 21_000 and "left out" in shorten(
+        "a" * 50_000, 20_000
+    )
     assert visible("ok\n\x1b[2J\u202e") == "ok\n<0x1b>[2J<0x202e>"

@@ -101,6 +101,11 @@ class Provider(abc.ABC):
     def _headers(self) -> dict[str, str]:
         """The headers that sign a request"""
 
+    async def record_sizes(self) -> tuple[int, ...]:
+        """How long the record of a conversation may be when the model sums it up, in characters. The
+        next one is for when the model has no room for the one before."""
+        return 40_000, 12_000
+
     async def list_models(self) -> list[str]:
         """The chat models this provider offers right now"""
         data = await self._request("GET", "/models")
