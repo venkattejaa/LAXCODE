@@ -1,329 +1,222 @@
-"""Main entry point for LAXCODE"""
+"""The laxcode command"""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
-import os
+import contextlib
+import getpass
 import sys
 
 from rich.console import Console
+from rich.prompt import Prompt
+from rich.text import Text
 
-from .config.manager import get_config_manager
-from .core.agent import LaxcodeAgent
-from .providers.nvidia_nim import NvidiaNIMModelInfo
+from . import __version__
+from .config.manager import KEY_VARIABLES, ConfigManager
+from .core.agent import LaxcodeAgent, show_config, show_tools
+from .providers import PROVIDERS, Message, ProviderConfig, ProviderError
 
-
-def show_version() -> None:
-    """Show version information"""
-    console = Console()
-    version_text = """
-[bold cyan]LAXCODE[/bold cyan] [bold]v1.1.0[/bold]
-
-[dim]Powered by Laxmana AI[/dim]
-[dim]Agentic Coding Assistant for Developers[/dim]
-
-[bold green]Features:[/bold green]
-  - NVIDIA NIM API support (Free models)
-  - OpenAI API support
-  - Anthropic Claude API support
-  - Laxmana AI animations
-  - File operations (read, edit, glob)
-  - Shell command execution
-  - Code search (grep)
-  - Session management
-
-[bold yellow]Version 1.2 Coming Soon![/bold yellow]
-  - Enhanced animations
-  - Multi-agent mode
-  - Auto-refactoring
-
-[dim]GitHub: https://github.com/venkattejaa/LAXCODE[/dim]
-"""
-    console.print(version_text)
+COMMANDS = ("setup", "models", "tools", "config", "help", "version")
+KEY_PAGES = {
+    "nvidia": "https://build.nvidia.com (free)",
+    "openai": "https://platform.openai.com (paid)",
+    "anthropic": "https://platform.claude.com (paid)",
+}
 
 
-def quick_setup_nvidia(api_key: str, model: str = "llama-3.1-8b") -> bool:
-    """Quick setup for NVIDIA NIM without interactive prompts"""
-    config_manager = get_config_manager()
-    config = config_manager.config
+class Runner:
+    """Runs async work so that Ctrl+C stops it cleanly and the program goes on"""
 
-    # Set provider and model
-    config.provider = "nvidia"
-    config.model = model
+    def __init__(self):
+        self.loop = asyncio.new_event_loop()
 
-    # Set API key
-    config_manager.config.api_keys["nvidia"] = api_key
+    def __call__(self, work):
+        task = self.loop.create_task(work)
+        try:
+            return self.loop.run_until_complete(task)
+        except KeyboardInterrupt:
+            # If Ctrl+C came while a question was on screen, the task has already ended. Waiting for
+            # it again would never return.
+            if not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, KeyboardInterrupt):
+                    self.loop.run_until_complete(task)
+            raise
 
-    # Also set environment variable for current session
-    os.environ["NVIDIA_API_KEY"] = api_key
-
-    # Ensure config directory exists
-    config_manager.config_dir.mkdir(parents=True, exist_ok=True)
-
-    # Save config (without API keys in the JSON for security)
-    config_manager.save()
-
-    # Save API key to a separate file for persistence
-    key_file = config_manager.config_dir / "nvidia_key.txt"
-    with open(key_file, "w", encoding="utf-8") as f:
-        f.write(api_key)
-
-    console = Console()
-    console.print("\n[bold green]Setup Complete![/bold green]")
-    console.print("Provider: NVIDIA NIM")
-    console.print(f"Model: {model}")
-    console.print(f"Config saved to: {config_manager.config_file}")
-    console.print("\n[dim]Tip: Set environment variable for permanent storage:[/dim]")
-    console.print(f'  [cyan]setx NVIDIA_API_KEY "{api_key}"[/cyan]\n')
-
-    return True
+    def close(self) -> None:
+        self.loop.run_until_complete(self.loop.shutdown_asyncgens())
+        self.loop.close()
 
 
-async def run_setup() -> int:
-    """Run setup wizard"""
-    config_manager = get_config_manager()
-    success = config_manager.setup_wizard()
-    return 0 if success else 1
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="laxcode",
+        description="An AI coding assistant for your terminal. It asks before it changes anything.",
+        epilog="commands: laxcode setup | models | tools | config",
+    )
+    parser.add_argument("message", nargs="*", help="what to do; leave it out to chat")
+    parser.add_argument("--provider", choices=PROVIDERS, help="use this provider for this run")
+    parser.add_argument("--model", default="", help="use this model for this run")
+    parser.add_argument("--base-url", default="", help="address of an OpenAI-compatible server")
+    parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="allow every command and file change without asking (only where nothing can break)",
+    )
+    for name in KEY_VARIABLES:
+        parser.add_argument(
+            f"--set-{name}-key",
+            nargs="?",
+            const="",
+            metavar="KEY",
+            help=f"save your {name} key and use it; leave out KEY to type it hidden",
+        )
+    parser.add_argument("-v", "--version", action="version", version=f"laxcode {__version__}")
+    return parser
 
 
-async def run_chat(initial_message: str | None = None) -> int:
-    """Run interactive chat mode"""
-    config_manager = get_config_manager()
-    agent = LaxcodeAgent(config_manager)
+def setup(console: Console, manager: ConfigManager, run: Runner) -> int:
+    """Ask for a provider, a key and a model, and check that they work"""
+    c = manager.config
+    console.print("Where should the AI model run?")
+    for name, page in {
+        **KEY_PAGES,
+        "local": "Ollama, LM Studio or similar on this computer",
+    }.items():
+        console.print(Text(f"  {name:<10} {page}"))
+    provider = Prompt.ask("Provider", choices=list(PROVIDERS), default=c.provider, console=console)
+    manager.use(provider)
+    if provider == "local":
+        address = PROVIDERS["local"].default_base_url
+        c.base_url = Prompt.ask("Address", default=c.base_url or address, console=console)
+    elif not manager.get_api_key(provider) or (
+        Prompt.ask("You have a key. Keep it?", choices=["y", "n"], default="y", console=console)
+        == "n"
+    ):
+        key = getpass.getpass("Key (it stays hidden while you type or paste): ").strip()
+        if key:
+            manager.save_api_key(provider, key)
+    names = run(list_models(manager))
+    if names:
+        console.print(Text("Models: " + ", ".join(names)))
+    default = c.model or (names[0] if names else None)
+    c.model = Prompt.ask("Model", default=default, console=console) or ""
+    manager.save()
 
-    if not await agent.initialize():
-        console = Console()
-        console.print("\n[red]Failed to initialize LAXCODE.[/red]")
-        console.print("[yellow]Please run 'laxcode setup' to configure your API key.[/yellow]\n")
-        console.print("Or use: [cyan]laxcode --set-nvidia-key YOUR_API_KEY[/cyan]\n")
-        return 1
+    async def check():
+        client = manager.make_provider()
+        try:
+            await client.chat([Message("user", "Reply with the word ok.")])
+        finally:
+            await client.close()
 
+    with console.status("Checking that it works..."):
+        run(check())
+    console.print("[green]It works.[/green] Start with: laxcode")
+    return 0
+
+
+async def list_models(manager: ConfigManager) -> list[str]:
+    c = manager.config
+    key = manager.get_api_key(c.provider)
+    client = PROVIDERS[c.provider](ProviderConfig(c.model, api_key=key, base_url=c.base_url))
     try:
-        if initial_message:
-            # Process single message
-            response = await agent.process_message(initial_message)
-            agent.render_response(response)
-        else:
-            # Run interactive mode
-            await agent.run_interactive()
-
-        return 0
-    except KeyboardInterrupt:
-        return 0
-    except Exception as e:
-        console = Console()
-        console.print(f"\n[red]Error: {e}[/red]\n")
-        return 1
+        return await client.list_models()
     finally:
-        await agent.close()
+        await client.close()
 
 
-async def run_config_command() -> int:
-    """Show configuration"""
-    config_manager = get_config_manager()
-    config_manager.show_config()
-    return 0
-
-
-async def run_models_command() -> int:
-    """Show available models"""
-    console = Console()
-    console.print(NvidiaNIMModelInfo.print_model_table())
-    return 0
-
-
-async def run_tools_command() -> int:
-    """List available tools"""
-    from .tools.base import get_registry
-
-    console = Console()
-    registry = get_registry()
-
-    console.print("[bold cyan]Available Tools:[/bold cyan]\n")
-
-    for tool in registry.get_all_tools():
-        dangerous = " [red](requires confirmation)[/red]" if tool.dangerous else ""
-        console.print(f"  [bold]{tool.name}[/bold]{dangerous}")
-        console.print(f"    {tool.description}")
+def chat(console: Console, agent: LaxcodeAgent, run: Runner) -> None:
+    console.print(f"[bold cyan]LAXCODE[/bold cyan] {__version__}")
+    console.print(Text(f"{agent.provider.label}, {agent.provider.config.model}", style="dim"))
+    console.print("Say what you want done, or /help for commands.\n")
+    while True:
+        try:
+            line = console.input("[bold green]>[/bold green] ").strip()
+        except (EOFError, KeyboardInterrupt):
+            console.print()
+            return
+        if not line:
+            continue
+        try:
+            if line.startswith("/"):
+                if agent.run_command(line, run):
+                    return
+                continue
+            answer = run(agent.process_message(line))
+            console.print()
+            agent.render_response(answer)
+            agent.show_tokens()
+        except KeyboardInterrupt:
+            console.print("\n[yellow]Stopped.[/yellow]")
+        except ProviderError as e:
+            console.print(Text(str(e), style="red"))
         console.print()
-
-    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Main entry point"""
-    # Parse arguments manually first to handle special commands
-    args_list = argv if argv is not None else sys.argv[1:]
-
-    # Check for special commands that don't need argparse
-    if args_list:
-        first_arg = args_list[0]
-
-        # Handle version flags
-        if first_arg in ("-v", "--version", "version"):
-            show_version()
-            return 0
-
-        # Handle help
-        if first_arg in ("-h", "--help", "help"):
-            show_help()
-            return 0
-
-        # Handle commands that don't need API initialization
-        if first_arg == "tools":
-            return asyncio.run(run_tools_command())
-        if first_arg == "models":
-            return asyncio.run(run_models_command())
-        if first_arg == "config":
-            return asyncio.run(run_config_command())
-        if first_arg == "setup":
-            return asyncio.run(run_setup())
-
-        # Handle API key setup
-        if (
-            first_arg.startswith("--set-nvidia-key")
-            or first_arg.startswith("--set-openai-key")
-            or first_arg.startswith("--set-anthropic-key")
-        ):
-            # Parse these with argparse
-            pass
-        else:
-            # Not a special command, treat as message or use argparse
-            pass
-
-    # Full argparse handling
-    parser = argparse.ArgumentParser(
-        prog="laxcode",
-        description="LAXCODE - Agentic AI Coding Assistant powered by Laxmana AI",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-  laxcode                    Start interactive chat
-  laxcode "hello world"      Send a single message
-  laxcode setup              Configure API keys (interactive)
-  laxcode config             Show configuration
-  laxcode models             List available models
-  laxcode tools              List available tools
-  laxcode --version          Show version
-
-Setup:
-  laxcode --set-nvidia-key KEY    Set NVIDIA NIM API key
-  laxcode --set-openai-key KEY    Set OpenAI API key
-  laxcode --set-anthropic-key KEY Set Anthropic API key
-
-For more help: https://github.com/venkattejaa/LAXCODE
-        """,
-    )
-
-    parser.add_argument(
-        "message", nargs="?", help="Message to send (if not provided, starts interactive mode)"
-    )
-
-    parser.add_argument("-v", "--version", action="store_true", help="Show version information")
-
-    parser.add_argument("--setup", action="store_true", help="Run interactive setup wizard")
-
-    parser.add_argument("--config", action="store_true", help="Show configuration")
-
-    parser.add_argument("--models", action="store_true", help="List available models")
-
-    parser.add_argument("--tools", action="store_true", help="List available tools")
-
-    # Non-interactive API key setup
-    parser.add_argument("--set-nvidia-key", metavar="KEY", help="Set NVIDIA NIM API key")
-
-    parser.add_argument("--set-openai-key", metavar="KEY", help="Set OpenAI API key")
-
-    parser.add_argument("--set-anthropic-key", metavar="KEY", help="Set Anthropic API key")
-
-    parser.add_argument(
-        "--model", default="llama-3.1-8b", help="Model to use (default: llama-3.1-8b)"
-    )
-
+    for stream in (sys.stdout, sys.stderr):  # an old Windows console can't show every letter
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+    parser = build_parser()
     args = parser.parse_args(argv)
-
-    # Handle version first (no init required)
-    if args.version:
-        show_version()
-        return 0
-
-    # Handle non-interactive API key setup (no init required)
-    if args.set_nvidia_key:
-        return 0 if quick_setup_nvidia(args.set_nvidia_key, args.model) else 1
-
-    if args.set_openai_key:
-        config_manager = get_config_manager()
-        config_manager.config.provider = "openai"
-        config_manager.config.api_keys["openai"] = args.set_openai_key
-        os.environ["OPENAI_API_KEY"] = args.set_openai_key
-        config_manager.save()
-        console = Console()
-        console.print("[green]OpenAI API key configured![/green]\n")
-        return 0
-
-    if args.set_anthropic_key:
-        config_manager = get_config_manager()
-        config_manager.config.provider = "anthropic"
-        config_manager.config.api_keys["anthropic"] = args.set_anthropic_key
-        os.environ["ANTHROPIC_API_KEY"] = args.set_anthropic_key
-        config_manager.save()
-        console = Console()
-        console.print("[green]Anthropic API key configured![/green]\n")
-        return 0
-
-    # Handle commands that don't need agent initialization
+    console = Console(highlight=False)
+    manager = ConfigManager()
+    manager.load()
+    for notice in manager.notices:
+        console.print(Text(notice, style="yellow"))
+    run = Runner()
+    agent = None
     try:
-        if args.tools:
-            return asyncio.run(run_tools_command())
-        elif args.models:
-            return asyncio.run(run_models_command())
-        elif args.config:
-            return asyncio.run(run_config_command())
-        elif args.setup:
-            return asyncio.run(run_setup())
+        for name in KEY_VARIABLES:
+            key = getattr(args, f"set_{name}_key")
+            if key is not None:
+                key = key.strip() or getpass.getpass(f"Your {name} key: ").strip()
+                if not key:
+                    raise ProviderError("No key given, so nothing was saved.")
+                manager.use(name, args.model)
+                manager.save_api_key(name, key)
+                manager.save()
+                console.print(
+                    Text(f"Saved. Using {name}, {manager.config.model or 'no model yet'}.")
+                )
+                return 0
+        if args.provider or args.model or args.base_url:
+            manager.use(args.provider or manager.config.provider, args.model, args.base_url)
+        command = args.message[0] if len(args.message) == 1 else ""
+        if command in COMMANDS:
+            if command == "setup":
+                return setup(console, manager, run)
+            if command == "models":
+                for name in run(list_models(manager)):
+                    mark = "  (in use)" if name == manager.config.model else ""
+                    console.print(Text(name + mark))
+            elif command == "tools":
+                show_tools(console)
+            elif command == "config":
+                show_config(console, manager)
+            elif command == "version":
+                console.print(f"laxcode {__version__}")
+            else:
+                parser.print_help()
+            return 0
+        agent = LaxcodeAgent(manager.make_provider(), manager, always_yes=args.yes)
+        if args.message:
+            agent.render_response(run(agent.process_message(" ".join(args.message))))
         else:
-            return asyncio.run(run_chat(args.message))
-    except KeyboardInterrupt:
-        console = Console()
-        console.print("\n[dim]Interrupted.[/dim]")
+            chat(console, agent, run)
         return 0
-
-
-def show_help() -> None:
-    """Show help message"""
-    help_text = """
-[bold cyan]LAXCODE v1.1.0[/bold cyan] - Agentic AI Coding Assistant
-
-[bold]Usage:[/bold]
-  laxcode [message]              Start interactive chat or send message
-  laxcode setup                  Configure API keys
-  laxcode config                 Show current configuration
-  laxcode models                 List available models
-  laxcode tools                  List available tools
-  laxcode --version              Show version
-
-[bold]Setup Commands:[/bold]
-  laxcode --set-nvidia-key KEY       Set NVIDIA NIM API key
-  laxcode --set-openai-key KEY       Set OpenAI API key
-  laxcode --set-anthropic-key KEY    Set Anthropic API key
-
-[bold]Quick Tools (in interactive mode):[/bold]
-  /help                          Show help
-  /config                        Show configuration
-  /sessions                      List saved sessions
-  /tools                         List tools
-  /models                        Show models
-  /clear                         Clear screen
-  /exit                          Exit LAXCODE
-  /read <path>                   Read file
-  /glob <pattern>                Find files
-  /grep <pattern>                Search files
-
-[bold]For more help:[/bold] https://github.com/venkattejaa/LAXCODE
-"""
-    console = Console()
-    console.print(help_text)
+    except ProviderError as e:
+        console.print(Text(str(e), style="red"))
+        return 1
+    except (KeyboardInterrupt, EOFError):
+        console.print("\nStopped.")
+        return 130
+    finally:
+        if agent:
+            run(agent.provider.close())
+        run.close()
 
 
 if __name__ == "__main__":

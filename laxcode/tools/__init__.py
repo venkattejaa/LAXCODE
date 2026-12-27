@@ -1,28 +1,24 @@
-"""Tools for LAXCODE"""
+"""Tools for LAXCODE. Importing a module here registers its tools."""
 
-from .base import Tool, ToolResult
+from .base import Tool, ToolParameter, ToolResult, get_registry, register_tool
+from .diff_tool import CodeLinterTool, FileDiffTool, TestRunnerTool
 from .file_tools import FileEditTool, FileReadTool, GlobTool
 from .search_tools import GrepTool
-from .shell_tools import BashTool
+from .shell_tools import BashTool, ViewTool
 
 __all__ = [
-    "Tool",
-    "ToolResult",
-    "FileReadTool",
-    "FileEditTool",
-    "GlobTool",
     "BashTool",
+    "CodeLinterTool",
+    "FileDiffTool",
+    "FileEditTool",
+    "FileReadTool",
+    "GlobTool",
     "GrepTool",
-    "get_all_tools",
+    "TestRunnerTool",
+    "Tool",
+    "ToolParameter",
+    "ToolResult",
+    "ViewTool",
+    "get_registry",
+    "register_tool",
 ]
-
-
-def get_all_tools() -> list[type[Tool]]:
-    """Get all available tools"""
-    return [
-        FileReadTool,
-        FileEditTool,
-        GlobTool,
-        BashTool,
-        GrepTool,
-    ]

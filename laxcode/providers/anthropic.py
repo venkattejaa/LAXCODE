@@ -1,153 +1,79 @@
-"""Anthropic Claude API Provider for LAXCODE"""
+"""Anthropic Claude"""
 
 from __future__ import annotations
 
-import json
-from collections.abc import AsyncIterator
+from typing import Any
 
-import aiohttp
-
-from .base import Message, MessageRole, Provider, ProviderConfig, Response
+from .base import Message, Provider, ProviderError, Response, ToolCall
 
 
 class AnthropicProvider(Provider):
-    """Anthropic Claude API Provider"""
+    """Anthropic Claude"""
 
-    DEFAULT_BASE_URL = "https://api.anthropic.com/v1"
+    label = "Anthropic"
+    default_base_url = "https://api.anthropic.com/v1"
+    default_model = "claude-opus-5-6"
 
-    AVAILABLE_MODELS = {
-        "claude-3-opus": "claude-3-opus-20240229",
-        "claude-3-sonnet": "claude-3-sonnet-20240229",
-        "claude-3-haiku": "claude-3-haiku-20240307",
-        "claude-3.5-sonnet": "claude-3-5-sonnet-20240620",
-    }
+    def _headers(self) -> dict[str, str]:
+        return {"x-api-key": self.config.api_key, "anthropic-version": "2026-10-21"}
 
-    def __init__(self, config: ProviderConfig):
-        super().__init__(config)
-        if not config.base_url:
-            config.base_url = self.DEFAULT_BASE_URL
-        self.session: aiohttp.ClientSession | None = None
+    @staticmethod
+    def _blocks(m: Message) -> tuple[str, list[dict[str, Any]]]:
+        if m.role == "tool":
+            return "user", [
+                {"type": "tool_result", "tool_use_id": m.tool_call_id, "content": m.content}
+            ]
+        if m.role == "assistant" and m.raw:
+            return "assistant", m.raw  # exactly as it came, including the thinking
+        return m.role, [{"type": "text", "text": m.content}] if m.content.strip() else []
 
-    @property
-    def name(self) -> str:
-        return "Anthropic Claude"
-
-    def _get_headers(self) -> dict[str, str]:
-        return {
-            "x-api-key": self.config.api_key,
-            "Content-Type": "application/json",
-            "anthropic-version": "2023-06-01",
+    def _body(self, messages: list[Message], tools: list[dict] | None) -> dict[str, Any]:
+        turns: list[dict[str, Any]] = []
+        for m in messages:
+            if m.role == "system":
+                continue
+            role, blocks = self._blocks(m)
+            if turns and turns[-1]["role"] == role:
+                turns[-1]["content"] += blocks
+            elif blocks:
+                turns.append({"role": role, "content": list(blocks)})
+        body = {
+            "model": self.config.model,
+            "max_tokens": self.config.max_tokens,
+            "system": "\n\n".join(m.content for m in messages if m.role == "system"),
+            "messages": turns,
         }
-
-    def _convert_messages(self, messages: list[Message]) -> tuple[str, list[dict]]:
-        """Convert to Anthropic format (system + messages)"""
-        system_message = ""
-        anthropic_messages = []
-
-        for msg in messages:
-            if msg.role == MessageRole.SYSTEM:
-                system_message += msg.content + "\n"
-            elif msg.role == MessageRole.USER:
-                anthropic_messages.append({"role": "user", "content": msg.content})
-            elif msg.role == MessageRole.ASSISTANT:
-                anthropic_messages.append({"role": "assistant", "content": msg.content})
-
-        return system_message.strip(), anthropic_messages
-
-    async def _ensure_session(self) -> aiohttp.ClientSession:
-        if self.session is None or self.session.closed:
-            self.session = aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=self.config.timeout)
-            )
-        return self.session
+        if tools:
+            functions = [t["function"] for t in tools]
+            body["tools"] = [
+                {
+                    "name": f["name"],
+                    "description": f["description"],
+                    "input_schema": f["parameters"],
+                }
+                for f in functions
+            ]
+        return body
 
     async def chat(self, messages: list[Message], tools: list[dict] | None = None) -> Response:
-        """Send chat request and get complete response"""
-        session = await self._ensure_session()
-
-        model = self.config.model or "claude-3-sonnet"
-        system, anthropic_messages = self._convert_messages(messages)
-
-        payload = {
-            "model": model,
-            "messages": anthropic_messages,
-            "system": system,
-            "max_tokens": self.config.max_tokens,
-            "temperature": self.config.temperature,
-            "top_p": self.config.top_p,
-        }
-
-        # Anthropic has different tool format - skip for now
-
+        data = await self._request("POST", "/messages", self._body(messages, tools))
         try:
-            async with session.post(
-                f"{self.config.base_url}/messages", headers=self._get_headers(), json=payload
-            ) as response:
-                response.raise_for_status()
-                data = await response.json()
-
-                return Response(
-                    content=data["content"][0]["text"],
-                    tool_calls=[],
-                    input_tokens=data.get("usage", {}).get("input_tokens", 0),
-                    output_tokens=data.get("usage", {}).get("output_tokens", 0),
-                    model=model,
-                    finish_reason=data.get("stop_reason"),
-                    raw_response=data,
-                )
-
-        except aiohttp.ClientError as e:
-            raise RuntimeError(f"Anthropic API error: {e}") from e
-
-    async def chat_stream(self, messages: list[Message]) -> AsyncIterator[str]:
-        """Stream chat response"""
-        session = await self._ensure_session()
-
-        model = self.config.model or "claude-3-sonnet"
-        system, anthropic_messages = self._convert_messages(messages)
-
-        payload = {
-            "model": model,
-            "messages": anthropic_messages,
-            "system": system,
-            "max_tokens": self.config.max_tokens,
-            "temperature": self.config.temperature,
-            "top_p": self.config.top_p,
-            "stream": True,
-        }
-
-        try:
-            async with session.post(
-                f"{self.config.base_url}/messages", headers=self._get_headers(), json=payload
-            ) as response:
-                response.raise_for_status()
-
-                async for line in response.content:
-                    line = line.decode("utf-8").strip()
-
-                    if not line or not line.startswith("data: "):
-                        continue
-
-                    data = line[6:]
-
-                    if data == "[DONE]":
-                        break
-
-                    try:
-                        chunk = json.loads(data)
-                        if chunk.get("type") == "content_block_delta":
-                            if "delta" in chunk and "text" in chunk["delta"]:
-                                yield chunk["delta"]["text"]
-                    except json.JSONDecodeError:
-                        continue
-
-        except aiohttp.ClientError as e:
-            raise RuntimeError(f"Anthropic streaming error: {e}") from e
-
-    def get_available_models(self) -> list[str]:
-        return list(self.AVAILABLE_MODELS.keys())
-
-    async def close(self) -> None:
-        if self.session and not self.session.closed:
-            await self.session.close()
-            self.session = None
+            blocks = data["content"]
+            text = "".join(b["text"] for b in blocks if b["type"] == "text")
+            calls = [
+                ToolCall(b["id"], b["name"], b["input"] if isinstance(b["input"], dict) else None)
+                for b in blocks
+                if b["type"] == "tool_use"
+            ]
+        except (KeyError, TypeError):
+            raise ProviderError("Anthropic sent an answer I can't read.") from None
+        usage = data.get("usage") or {}
+        return Response(
+            content=text,
+            tool_calls=calls,
+            input_tokens=usage.get("input_tokens") or 0,
+            output_tokens=usage.get("output_tokens") or 0,
+            model=self.config.model,
+            finish_reason=data.get("stop_reason") or "",
+            raw=blocks,
+        )

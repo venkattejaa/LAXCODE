@@ -1,232 +1,218 @@
-"""Unit tests for LAXCODE tools"""
+"""The tools themselves. Destructive commands are only checked, never run."""
+
+import asyncio
+import os
+import sys
 
 import pytest
 
-from laxcode.tools.base import ToolRegistry, get_registry
-from laxcode.tools.file_tools import FileEditTool, FileReadTool, GlobTool
-from laxcode.tools.search_tools import GrepTool
-from laxcode.tools.shell_tools import BashTool, ViewTool
+from laxcode.tools import get_registry, shell_tools
+from laxcode.tools.base import ToolResult, looks_secret
+from laxcode.tools.diff_tool import python
 
 
-class TestFileReadTool:
-    """Tests for FileReadTool"""
-
-    @pytest.mark.asyncio
-    async def test_read_existing_file(self, tmp_path, monkeypatch):
-        """Test reading an existing file"""
-        # Create file in temp directory within workspace
-        monkeypatch.chdir(tmp_path)
-        test_file = tmp_path / "test_read.txt"
-        test_file.write_text("line1\nline2\nline3\n")
-
-        tool = FileReadTool()
-        result = await tool.execute(file_path=str(test_file), offset=1, limit=10)
-
-        assert result.success
-        assert result.data["total_lines"] >= 3
-        assert "line1" in result.output
-        assert "line2" in result.output
-
-    @pytest.mark.asyncio
-    async def test_read_nonexistent_file(self, tmp_path, monkeypatch):
-        """Test reading a non-existent file"""
-        monkeypatch.chdir(tmp_path)
-        tool = FileReadTool()
-        result = await tool.execute(file_path="/nonexistent/file.txt")
-
-        assert not result.success
-        assert "Security" in result.error or "not found" in result.error.lower()
-
-    @pytest.mark.asyncio
-    async def test_read_with_offset(self, tmp_path, monkeypatch):
-        """Test reading with offset"""
-        monkeypatch.chdir(tmp_path)
-        test_file = tmp_path / "test_offset.txt"
-        content = "\n".join(f"line{i}" for i in range(20))
-        test_file.write_text(content)
-
-        tool = FileReadTool()
-        result = await tool.execute(file_path=str(test_file), offset=10, limit=5)
-
-        assert result.success
-        assert result.data["start_line"] == 10
+async def use(name, **args) -> ToolResult:
+    return await get_registry().get(name).execute(**args)
 
 
-class TestFileEditTool:
-    """Tests for FileEditTool"""
+@pytest.fixture
+def no_programs(monkeypatch):
+    async def never(*a, **k):
+        raise AssertionError("ran a program")
 
-    @pytest.mark.asyncio
-    async def test_edit_file(self, tmp_path, monkeypatch):
-        """Test editing a file"""
-        monkeypatch.chdir(tmp_path)
-        test_file = tmp_path / "test_edit.py"
-        test_file.write_text("def old_func():\n    pass\n")
-
-        tool = FileEditTool()
-        result = await tool.execute(
-            file_path=str(test_file),
-            old_string="def old_func():\n    pass",
-            new_string="def new_func():\n    return True",
-        )
-
-        assert result.success
-
-        # Verify content changed
-        content = test_file.read_text()
-        assert "new_func" in content
-        assert "old_func" not in content
-
-    @pytest.mark.asyncio
-    async def test_edit_multiple_occurrences(self, tmp_path, monkeypatch):
-        """Test that editing fails with multiple occurrences"""
-        monkeypatch.chdir(tmp_path)
-        test_file = tmp_path / "test_multi.txt"
-        test_file.write_text("hello hello hello")
-
-        tool = FileEditTool()
-        result = await tool.execute(
-            file_path=str(test_file), old_string="hello", new_string="goodbye"
-        )
-
-        assert not result.success
-        assert "Multiple" in result.error or "occurrences" in result.error
+    monkeypatch.setattr(shell_tools, "run_process", never)
+    monkeypatch.setattr("laxcode.tools.diff_tool.run_process", never)
 
 
-class TestGlobTool:
-    """Tests for GlobTool"""
-
-    @pytest.mark.asyncio
-    async def test_glob_pattern(self):
-        """Test globbing with pattern"""
-        tool = GlobTool()
-        result = await tool.execute(pattern="*.md")
-
-        assert result.success
-        assert result.data["matches_found"] > 0
-
-    @pytest.mark.asyncio
-    async def test_glob_specific_path(self):
-        """Test globbing in specific path"""
-        tool = GlobTool()
-        result = await tool.execute(pattern="*.py", path="laxcode")
-
-        assert result.success
-        assert result.data["matches_found"] > 0
+def test_the_expected_tools_exist():
+    assert set(get_registry().list_tools()) == {
+        "read", "edit", "glob", "grep", "bash", "view", "apply_diff", "run_tests", "lint",
+    }  # fmt: skip
 
 
-class TestBashTool:
-    """Tests for BashTool"""
-
-    @pytest.mark.asyncio
-    async def test_simple_command(self):
-        """Test simple command execution"""
-        tool = BashTool()
-        result = await tool.execute(command="echo hello")
-
-        assert result.success
-        assert "hello" in result.output
-
-    @pytest.mark.asyncio
-    async def test_dangerous_command_blocked(self):
-        """Test that dangerous commands are blocked"""
-        tool = BashTool()
-        result = await tool.execute(command="rm -rf /")
-
-        assert not result.success
-        assert "Security" in result.error
-
-    @pytest.mark.asyncio
-    async def test_command_with_description(self):
-        """Test command with description"""
-        tool = BashTool()
-        result = await tool.execute(command="echo test", description="Testing echo")
-
-        assert result.success
-        assert result.data["description"] == "Testing echo"
+def test_a_result_that_worked_has_no_error():
+    assert ToolResult.ok("x").error == ""
+    assert ToolResult.fail("why") == ToolResult(False, error="why")
 
 
-class TestGrepTool:
-    """Tests for GrepTool"""
-
-    @pytest.mark.asyncio
-    async def test_grep_pattern(self):
-        """Test basic grep"""
-        tool = GrepTool()
-        result = await tool.execute(pattern="class.*Tool", path="laxcode/tools")
-
-        assert result.success
-        assert result.data["matches_found"] > 0
-
-    @pytest.mark.asyncio
-    async def test_grep_with_include(self):
-        """Test grep with file filter"""
-        tool = GrepTool()
-        result = await tool.execute(pattern="def ", path="laxcode/tools", include="*.py")
-
-        assert result.success
-        assert result.data["matches_found"] > 0
+# The workspace
 
 
-class TestViewTool:
-    """Tests for ViewTool"""
-
-    @pytest.mark.asyncio
-    async def test_view_directory(self):
-        """Test viewing directory structure"""
-        tool = ViewTool()
-        result = await tool.execute(path="laxcode", depth=1)
-
-        assert result.success
-        assert result.data["entries_found"] > 0
-
-    @pytest.mark.asyncio
-    async def test_view_current_directory(self):
-        """Test viewing current directory"""
-        tool = ViewTool()
-        result = await tool.execute()
-
-        assert result.success
-
-
-class TestToolRegistry:
-    """Tests for ToolRegistry"""
-
-    def test_get_registry(self):
-        """Test getting global registry"""
-        registry = get_registry()
-        assert isinstance(registry, ToolRegistry)
-
-    def test_list_tools(self):
-        """Test listing registered tools"""
-        registry = get_registry()
-        tools = registry.list_tools()
-
-        # Check core tools are registered
-        assert "read" in tools
-        assert "edit" in tools
-        assert "glob" in tools
-        assert "bash" in tools
-        assert "grep" in tools
-        # Check new tools
-        assert "apply_diff" in tools
-        assert "run_tests" in tools
-        assert "lint" in tools
-
-    def test_get_tool(self):
-        """Test getting a specific tool"""
-        registry = get_registry()
-        tool = registry.get("read")
-
-        assert tool is not None
-        assert tool.name == "read"
-
-    def test_get_nonexistent_tool(self):
-        """Test getting a tool that doesn't exist"""
-        registry = get_registry()
-        tool = registry.get("nonexistent")
-
-        assert tool is None
+@pytest.mark.parametrize("place", ["../proj-other/secret.txt", "../proj-other", "/", ".."])
+@pytest.mark.parametrize(
+    "tool, parameter, args",
+    [
+        ("read", "file_path", {}),
+        ("edit", "file_path", {"old_string": "outside", "new_string": "x"}),
+        ("edit", "file_path", {"old_string": "", "new_string": "x"}),
+        ("apply_diff", "file_path", {"diff": "@@ -1 +1 @@\n-outside\n+x"}),
+        ("lint", "file_path", {}),
+        ("glob", "path", {"pattern": "*"}),
+        ("grep", "path", {"pattern": "outside"}),
+        ("view", "path", {}),
+        ("run_tests", "test_path", {}),
+        ("bash", "workdir", {"command": "echo hi"}),
+    ],
+)
+async def test_no_tool_leaves_the_workspace(work, no_programs, tool, parameter, args, place):
+    result = await use(tool, **{parameter: place}, **args)
+    assert not result.success and "outside the workspace" in result.error
+    assert (work.parent / "proj-other" / "secret.txt").read_text() == "outside"
 
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+async def test_glob_patterns_cannot_climb_out(work):
+    result = await use("glob", pattern="../*/*")
+    assert "secret" not in result.output
+
+
+# Reading
+
+
+async def test_read_numbers_lines_and_says_when_there_is_more(work):
+    (work / "a.txt").write_text("\n".join(f"line{i}" for i in range(1, 21)))
+    result = await use("read", file_path="a.txt", offset=10, limit=2)
+    assert result.output == "10: line10\n11: line11\n(lines 10 to 11 of 20)"
+    assert not (await use("read", file_path="missing.txt")).success
+
+
+async def test_files_that_are_not_text_are_left_alone(work):
+    data = b"caf\xe9 \xff"
+    (work / "old.txt").write_bytes(data)
+    assert "not a UTF-8" in (await use("read", file_path="old.txt")).error
+    changed = await use("edit", file_path="old.txt", old_string="caf", new_string="tea")
+    assert not changed.success and (work / "old.txt").read_bytes() == data
+
+
+@pytest.mark.parametrize("name", [".env", ".env.local", "id_rsa", "server.pem", "credentials.json"])
+def test_files_with_keys_need_a_yes(name):
+    assert looks_secret(f"deep/{name}")
+    assert get_registry().get("read").needs_approval({"file_path": f"deep/{name}"})
+
+
+@pytest.mark.parametrize("name", ["main.py", ".env.example", "environment.py", "keyboard.py"])
+def test_ordinary_files_do_not(name):
+    assert not get_registry().get("read").needs_approval({"file_path": name})
+
+
+# Editing
+
+
+async def test_edit_creates_but_never_overwrites(work):
+    assert (await use("edit", file_path="new/a.py", old_string="", new_string="x = 1\n")).success
+    assert (work / "new" / "a.py").read_bytes() == b"x = 1\n"
+    again = await use("edit", file_path="new/a.py", old_string="", new_string="gone")
+    assert "already exists" in again.error
+    assert (work / "new" / "a.py").read_bytes() == b"x = 1\n"
+
+
+async def test_edit_needs_exactly_one_match(work):
+    (work / "a.txt").write_text("hello hello")
+    for old in ("hello", "bye"):
+        assert not (await use("edit", file_path="a.txt", old_string=old, new_string="x")).success
+    assert (work / "a.txt").read_text() == "hello hello"
+
+
+async def test_edit_keeps_windows_line_endings(work):
+    (work / "a.txt").write_bytes(b"one\r\ntwo\r\nthree\r\n")
+    result = await use("edit", file_path="a.txt", old_string="one\ntwo", new_string="1\n2\n2b")
+    assert result.success
+    assert (work / "a.txt").read_bytes() == b"1\r\n2\r\n2b\r\nthree\r\n"
+
+
+# Searching
+
+
+async def test_grep_finds_text_but_skips_keys_and_other_peoples_code(work):
+    for name in ("a.py", "b.toml", ".env", "node_modules/c.py"):
+        (work / name).parent.mkdir(exist_ok=True)
+        (work / name).write_text("first\nTOKEN = [bold]1\n")
+    result = await use("grep", pattern="token")
+    assert result.output.splitlines() == ["a.py:2: TOKEN = [bold]1", "b.toml:2: TOKEN = [bold]1"]
+    assert (await use("grep", pattern="token", include="*.py")).data["matches_found"] == 1
+    assert "Invalid pattern" in (await use("grep", pattern="(")).error
+
+
+async def test_glob_and_view(work):
+    (work / "src").mkdir()
+    (work / "src" / "a.py").write_text("x")
+    assert (await use("glob", pattern="**/*.py")).output == "src/a.py"
+    assert "a.py  1 bytes" in (await use("view")).output
+    assert not (await use("glob", pattern="/etc/*")).success
+
+
+# Commands
+
+
+async def test_commands_run_and_report_failure(work):
+    assert "hello" in (await use("bash", command="echo hello")).output
+    result = await use("bash", command="exit 3")
+    assert not result.success and "Exit code 3" in result.error
+
+
+async def test_a_slow_command_is_stopped_with_everything_it_started(work):
+    child = "import time; time.sleep(3); open('late.txt', 'w').close()"
+    parent = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {child!r}])"
+    (work / "slow.py").write_text(parent)
+    code, _ = await shell_tools.run_process([sys.executable, "slow.py"], work, 1)
+    assert code is None
+    await asyncio.sleep(3)
+    assert not (work / "late.txt").exists()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf /", "rm -rf /*", "rm -fr ~", "rm -r -f .", "sudo rm -rf --no-preserve-root /",
+        "cd x && rm -rf ~/", "rm -rf $HOME", 'rm -rf "/"', "rd /s /q C:\\", "del /f /s /q C:\\*",
+        "mkfs.ext4 /dev/sda1", "format c:", "dd if=/dev/zero of=/dev/sda", "echo x > /dev/sda",
+        "shutdown -h now", "sleep 1; reboot", "init 0", "reg delete HKLM\\X", ":(){ :|:& };:",
+        "echo a\nrm -rf /",
+    ],
+)  # fmt: skip
+async def test_destructive_commands_are_refused_without_running(work, no_programs, command):
+    result = await use("bash", command=command)
+    assert not result.success and "Security error" in result.error
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf build", "rm -rf ./dist", "rm -rf /tmp/work", "rm notes.txt", "npm run format src",
+        "ruff format .", "git log --format medium", "python halt.py", "grep -r shutdown .",
+        "rd /s /q build", "dd if=a.img of=b.img", "ls > /dev/null", "echo asphalt",
+    ],
+)  # fmt: skip
+def test_normal_commands_are_not_refused(command):
+    assert shell_tools.blocked(command) is None
+
+
+async def test_run_tests_reports_the_result(work):
+    (work / "test_it.py").write_text("def test_a(): pass\ndef test_b(): assert 0\n")
+    result = await use("run_tests", test_path="test_it.py")
+    assert result.data["exit_code"] == 1 and "1 failed, 1 passed" in result.output
+
+
+async def test_lint_reports_problems_and_never_runs_the_projects_code(work, monkeypatch):
+    (work / "a.py").write_text("import os\n")
+    (work / "ruff.py").write_text("open('ran.txt', 'w').close()\n")
+    result = await use("lint", file_path="a.py")
+    assert result.data["issues_found"] and "F401" in result.output
+    assert not (work / "ran.txt").exists()
+
+
+def test_questions_show_short_paths_but_never_hide_where_a_path_leads(work):
+    def shown(name, **args):
+        return get_registry().get(name).preview(args)
+
+    assert shown("run_tests", test_path=str(work / "tests")) == "pytest tests"
+    assert shown("lint", file_path="src/../a.py", fix=True) == "ruff check --fix a.py"
+    assert "proj-other" in shown("read", file_path="../proj-other/.env")
+    assert shown("bash", command="ls", workdir=str(work)) == "ls"
+    assert shown("bash", command="ls", workdir="src") == "ls\nin the folder src"
+
+
+def test_the_projects_own_python_program_is_not_trusted(work, monkeypatch):
+    for name in ("python.exe", "python3", "python"):
+        (work / name).write_text("")
+    monkeypatch.setenv("PATH", os.pathsep.join(["", ".", str(work / "none")]))
+    assert python() == sys.executable

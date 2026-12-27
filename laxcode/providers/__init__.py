@@ -1,16 +1,27 @@
-"""LLM Providers for LAXCODE"""
+"""LLM providers for LAXCODE"""
 
 from .anthropic import AnthropicProvider
-from .base import Message, Provider, ProviderConfig, Response
+from .base import Message, Provider, ProviderConfig, ProviderError, Response, ToolCall
 from .nvidia_nim import NvidiaNIMProvider
-from .openai import OpenAIProvider
+from .openai import LocalProvider, OpenAIProvider
+
+PROVIDERS: dict[str, type[Provider]] = {
+    "nvidia": NvidiaNIMProvider,
+    "openai": OpenAIProvider,
+    "anthropic": AnthropicProvider,
+    "local": LocalProvider,
+}
 
 __all__ = [
-    "Provider",
+    "PROVIDERS",
+    "AnthropicProvider",
+    "LocalProvider",
     "Message",
-    "Response",
-    "ProviderConfig",
     "NvidiaNIMProvider",
     "OpenAIProvider",
-    "AnthropicProvider",
+    "Provider",
+    "ProviderConfig",
+    "ProviderError",
+    "Response",
+    "ToolCall",
 ]

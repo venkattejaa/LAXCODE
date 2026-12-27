@@ -1,0 +1,179 @@
+"""The agent with a scripted model: who gets asked, and what happens after a no"""
+
+import asyncio
+import io
+import sys
+
+import pytest
+from rich.console import Console
+
+from laxcode.config.manager import ConfigManager
+from laxcode.core import agent as agent_module
+from laxcode.core.agent import LaxcodeAgent, shorten, visible
+from laxcode.core.session import SessionStore
+from laxcode.providers import ProviderConfig, ProviderError, Response, ToolCall
+
+
+class Script:
+    """A provider that gives prepared answers and keeps what it was sent"""
+
+    label = "Script"
+
+    def __init__(self, *replies):
+        self.replies, self.sent, self.config = list(replies), [], ProviderConfig("m")
+
+    async def chat(self, messages, tools=None):
+        self.sent.append([(m.role, m.content) for m in messages])
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return Response(reply) if isinstance(reply, str) else Response("", tool_calls=reply)
+
+
+def calls(*items):
+    return [ToolCall(f"c{i}", name, args) for i, (name, args) in enumerate(items)]
+
+
+@pytest.fixture
+def make(work, tmp_path):
+    def build(*replies, **options):
+        script, out = Script(*replies), io.StringIO()
+        agent = LaxcodeAgent(
+            script,
+            ConfigManager(tmp_path / "home"),
+            SessionStore(tmp_path / "home" / "sessions"),
+            Console(file=out, width=200),
+            **options,
+        )
+        return agent, script, out
+
+    return build
+
+
+NEW_FILE = ("edit", {"file_path": "made.txt", "old_string": "", "new_string": "x"})
+CHANGES = [
+    ("bash", {"command": "echo x > made.txt"}),
+    NEW_FILE,
+    ("apply_diff", {"file_path": "a.py", "diff": "@@ -1 +1 @@\n-import os\n+x"}),
+    ("lint", {"file_path": "a.py", "fix": True}),
+    ("run_tests", {}),
+    ("read", {"file_path": ".env"}),
+]
+
+
+@pytest.mark.parametrize("change", CHANGES, ids=lambda c: c[0])
+async def test_a_no_stops_every_change_and_the_steps_after_it(make, work, change):
+    (work / "a.py").write_text("import os\n")
+    (work / ".env").write_text("PASSWORD=hunter2")
+    asked = []
+    agent, script, _ = make(
+        calls(change, NEW_FILE), "ok, stopping", ask=lambda tool, args: asked.append(tool.name)
+    )
+    assert await agent.process_message("go") == "ok, stopping"
+    assert asked == [change[0]]
+    results = [text for role, text in script.sent[1] if role == "tool"]
+    assert "The user said no" in results[0] and "Skipped" in results[1]
+    assert sorted(p.name for p in work.iterdir()) == [".env", "a.py"]
+    assert (work / "a.py").read_text() == "import os\n"
+    assert "hunter2" not in str(script.sent)
+
+
+async def test_reading_and_searching_do_not_ask(make, work):
+    (work / "a.py").write_text("import os\n")
+    looking = calls(
+        ("read", {"file_path": "a.py"}),
+        ("grep", {"pattern": "os"}),
+        ("glob", {"pattern": "*"}),
+        ("view", {}),
+        ("lint", {"file_path": "a.py"}),
+    )
+    agent, script, _ = make(looking, "done", ask=lambda *a: pytest.fail("asked"))
+    await agent.process_message("look")
+    results = [text for role, text in script.sent[1] if role == "tool"]
+    assert len(results) == 5 and not any(text.startswith("Error") for text in results)
+
+
+async def test_without_a_terminal_changes_are_refused_unless_allowed(make, work, monkeypatch):
+    monkeypatch.setattr(sys, "stdin", io.StringIO("y\n"))
+    agent, script, _ = make(calls(NEW_FILE), "done")
+    await agent.process_message("go")
+    assert "no terminal" in script.sent[1][-1][1] and not (work / "made.txt").exists()
+    agent, _, _ = make(calls(NEW_FILE), "done", always_yes=True)
+    await agent.process_message("go")
+    assert (work / "made.txt").read_text() == "x"
+
+
+@pytest.mark.parametrize(
+    "typed, made", [("y", True), ("YES", True), ("", False), ("n", False), ("yy", False)]
+)
+async def test_only_a_clear_yes_counts(make, work, monkeypatch, typed, made):
+    monkeypatch.setattr(sys, "stdin", type("Terminal", (), {"isatty": lambda self: True})())
+    monkeypatch.setattr(agent_module, "_drop_typed_ahead", lambda: None)
+    command = "echo x > made.txt"
+    agent, _, out = make(calls(("bash", {"command": command + " \x1b[8m"})), "done")
+    monkeypatch.setattr(agent.console, "input", lambda *a: typed)
+    await agent.process_message("go")
+    assert command in out.getvalue() and "\x1b[8m" not in out.getvalue()  # nothing can hide
+    assert (work / "made.txt").exists() == made
+
+
+async def test_bad_calls_go_back_to_the_model(make):
+    bad = calls(
+        ("nope", {}),
+        ("read", None),
+        ("read", {}),
+        ("read", {"file_path": "a", "x": 1}),
+        ("read", {"file_path": 5}),
+    )
+    agent, script, _ = make(bad, "done", ask=lambda *a: pytest.fail("asked"))
+    await agent.process_message("go")
+    results = [text for role, text in script.sent[1] if role == "tool"]
+    for text, part in zip(
+        results, ["no tool", "JSON", "Missing", "Unknown", "type string"], strict=True
+    ):
+        assert part in text
+
+
+async def test_every_call_has_a_result_even_after_an_interruption(make, monkeypatch):
+    look = ("glob", {"pattern": "*"})
+    agent, script, _ = make(calls(look, look), "back again")
+
+    async def interrupted(call):
+        raise asyncio.CancelledError
+
+    with monkeypatch.context() as m:
+        m.setattr(agent, "_run_tool", interrupted)
+        with pytest.raises(asyncio.CancelledError):
+            await agent.process_message("go")
+    before = [(m.role, m.content) for m in agent.session.messages]
+    assert await agent.process_message("again") == "back again"
+    roles = [role for role, _ in script.sent[1]]
+    assert roles == ["system", "user", "assistant", "tool", "tool", "user"]
+    assert script.sent[1][: len(before)] == before  # earlier messages never change
+
+
+async def test_it_stops_after_too_many_steps(make):
+    many = [calls(("glob", {"pattern": "*"})) for _ in range(agent_module.MAX_STEPS)]
+    agent, script, _ = make(*many, "finished")
+    assert "Stopped after" in await agent.process_message("go")
+    assert await agent.process_message("continue") == "finished"
+
+
+async def test_conversations_are_saved_and_can_go_on(make):
+    agent, script, _ = make(calls(("glob", {"pattern": "*"})), "answer", ProviderError("offline"))
+    await agent.process_message("remember blue")
+    with pytest.raises(ProviderError):
+        await agent.process_message("still there?")
+    saved = agent.session
+    other, script, _ = make("yes")
+    assert not other.run_command(f"/resume {saved.session_id}", None)
+    assert other.session.messages == saved.messages
+    await other.process_message("hello")
+    assert ("user", "remember blue") in script.sent[0]
+    assert [s.session_id for s in other.store.list_sessions()] == [saved.session_id]
+    assert other.store.load("../../x") is None
+
+
+def test_long_and_hidden_text():
+    assert len(shorten("a" * 50_000)) < 21_000 and "left out" in shorten("a" * 50_000)
+    assert visible("ok\n\x1b[2J\u202e") == "ok\n<0x1b>[2J<0x202e>"

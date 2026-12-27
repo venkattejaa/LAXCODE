@@ -1,315 +1,199 @@
-"""Diff-based file editing for LAXCODE"""
+"""Patches, tests and linting"""
 
 from __future__ import annotations
 
-import difflib
+import os
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
-from .base import Tool, ToolParameter, ToolResult, register_tool
+from .base import Tool, ToolParameter, ToolResult, register_tool, short_path, workspace_path
+from .file_tools import load_text, save_text
+from .shell_tools import WINDOWS, run_process
+
+HEADER = re.compile(r"@@(?: -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))?)? @@")
+
+
+def parse_hunks(diff: str) -> list[tuple[int | None, list[str]]]:
+    """The parts of a unified diff, as (first line number, lines). Raises ValueError."""
+    lines = diff.replace("\r\n", "\n").removesuffix("\n").split("\n")
+    hunks: list[tuple[int | None, list[str]]] = []
+    files = 0
+    skip = False
+    old = new = 0  # lines the current part still has, according to its @@ line
+    for i, line in enumerate(lines):
+        if skip:  # the +++ line of a file header
+            skip = False
+        elif (
+            (old <= 0 or new <= 0)  # or else it removes a line that starts with "-- "
+            and line.startswith("--- ")
+            and i + 1 < len(lines)
+            and lines[i + 1].startswith("+++ ")
+        ):
+            files += 1
+            skip = True
+        elif match := HEADER.match(line):
+            hunks.append((int(match[1]) if match[1] else None, []))
+            old, new = (int(n or 1) if match[1] else 0 for n in match.group(2, 3))
+        elif hunks and not line.startswith("\\"):  # "\\ No newline at end of file"
+            if line and line[0] not in " +-":
+                raise ValueError(
+                    f"Every line of a diff must start with a space, + or -, but this does not: {line[:80]}"
+                )
+            hunks[-1][1].append(line or " ")
+            old -= line[:1] != "+"
+            new -= line[:1] != "-"
+    if files > 1:
+        raise ValueError("This diff changes several files. Send one diff for each file.")
+    if not hunks:
+        raise ValueError("Not a unified diff: it has no @@ line")
+    return hunks
+
+
+def apply_hunks(text: str, hunks: list[tuple[int | None, list[str]]]) -> str:
+    """The changed text. Raises ValueError if any part does not fit exactly."""
+    windows = text.count("\r\n")
+    if windows and windows == text.count("\n"):
+        return apply_hunks(text.replace("\r\n", "\n"), hunks).replace("\n", "\r\n")
+    ending = "\r" if windows else ""  # some lines end one way and some the other
+    lines = text.split("\n")
+    moved = 0  # how far earlier hunks and wrong line numbers have shifted things
+    after = 0  # hunks may not go back before the previous one
+    for number, (start, hunk) in enumerate(hunks, 1):
+        old = [line[1:] for line in hunk if line[0] in " -"]
+        plain = [line.removesuffix("\r") for line in lines]
+
+        def fits(at: int, old=old, plain=plain, after=after) -> bool:
+            return at >= after and plain[at : at + len(old)] == old
+
+        if not old:  # only new lines: they go after the line the header names
+            if start is None:
+                raise ValueError(f"Part {number} needs a line number or some lines around it")
+            at = min(start + moved, len(lines))
+        else:
+            at = (start or 1) - 1 + moved
+            if start is None or not fits(at):  # models often get the line number wrong
+                places = [i for i in range(len(lines) - len(old) + 1) if fits(i)]
+                if len(places) != 1:
+                    why = "fits in several places" if places else "does not match the file"
+                    raise ValueError(f"Part {number} {why}. Read the file and make a new diff.")
+                at = places[0]
+        result, position = [], at
+        for line in hunk:
+            if line[0] == "+":
+                result.append(line[1:] + ending)
+            else:
+                if line[0] == " ":
+                    result.append(lines[position])
+                position += 1
+        lines[at:position] = result
+        after = at + len(result)
+        if start is not None:
+            moved = at - (start - (1 if old else 0)) + len(result) - len(old)
+    return "\n".join(lines)
 
 
 @register_tool
 class FileDiffTool(Tool):
-    """Apply unified diff to a file - safer than full rewrites"""
+    """Change a file with a unified diff"""
 
     name = "apply_diff"
-    description = "Apply a unified diff patch to a file. Use this for precise, line-by-line edits that can be reviewed before applying."
+    description = (
+        "Change one file with a unified diff. Good for several changes at once. Lines that stay "
+        "start with a space, removed lines with -, new lines with +."
+    )
     parameters = [
-        ToolParameter(
-            name="file_path",
-            type="string",
-            description="The absolute path to the file to edit",
-            required=True,
-        ),
-        ToolParameter(
-            name="diff",
-            type="string",
-            description="Unified diff format patch to apply. Must include @@ headers and proper +/- lines",
-            required=True,
-        ),
+        ToolParameter("file_path", "string", "Path of the file"),
+        ToolParameter("diff", "string", "The diff, with @@ lines"),
     ]
+    dangerous = True
+
+    def preview(self, args: dict[str, Any]) -> str:
+        return f"{short_path(args['file_path'])}\n{args['diff']}"
 
     async def execute(self, file_path: str, diff: str) -> ToolResult:
         try:
-            path = Path(file_path).resolve()
+            path = workspace_path(file_path)
+            hunks = parse_hunks(diff)
+            save_text(path, apply_hunks(load_text(path), hunks))
+        except (ValueError, OSError) as e:
+            return ToolResult.fail(str(e))
+        return ToolResult.ok(f"Changed {file_path} in {len(hunks)} place(s)", hunks=len(hunks))
 
-            # Security check
-            cwd = Path.cwd().resolve()
-            if not str(path).startswith(str(cwd)):
-                return ToolResult.error("Security error: Cannot edit files outside of workspace")
 
-            if not path.exists():
-                return ToolResult.error(f"File not found: {file_path}")
+def python() -> str:
+    """The Python of the user's project: the one on the path, or else LAXCODE's own.
 
-            if not path.is_file():
-                return ToolResult.error(f"Path is not a file: {file_path}")
-
-            content = path.read_text(encoding="utf-8", errors="replace")
-            lines = content.split("\n")
-
-            # Parse the diff
-            hunks = self._parse_diff(diff)
-            if not hunks:
-                return ToolResult.error(
-                    "Invalid diff format. Expected unified diff with @@ headers"
-                )
-
-            # Apply hunks in reverse order (to maintain line numbers)
-            new_lines = lines.copy()
-            applied_hunks = []
-
-            for hunk in reversed(hunks):
-                result = self._apply_hunk(new_lines, hunk)
-                if not result[0]:
-                    return ToolResult.error(
-                        f"Failed to apply hunk at line {hunk['start_line']}: {result[1]}"
-                    )
-                new_lines = result[1]
-                applied_hunks.append(hunk)
-
-            # Write back
-            new_content = "\n".join(new_lines)
-            path.write_text(new_content, encoding="utf-8")
-
-            return ToolResult.ok(
-                output=f"Successfully applied diff to {file_path} ({len(applied_hunks)} hunks)",
-                file_path=str(path),
-                hunks_applied=len(applied_hunks),
-                lines_changed=len(new_lines) - len(lines),
-            )
-
-        except Exception as e:
-            return ToolResult.error(f"Error applying diff: {e}")
-
-    def _parse_diff(self, diff: str) -> list[dict[str, Any]]:
-        """Parse unified diff into hunks"""
-        hunks = []
-        lines = diff.strip().split("\n")
-
-        i = 0
-        while i < len(lines):
-            line = lines[i]
-
-            # Look for hunk header: @@ -start,count +start,count @@
-            if line.startswith("@@"):
-                match = re.match(r"@@ -(\d+),?(\d*) \+(\d+),?(\d*) @@", line)
-                if not match:
-                    i += 1
-                    continue
-
-                old_start = int(match.group(1))
-                old_count = int(match.group(2)) if match.group(2) else 1
-                new_start = int(match.group(3))
-                new_count = int(match.group(4)) if match.group(4) else 1
-
-                # Collect hunk lines
-                hunk_lines = []
-                i += 1
-                while i < len(lines) and not lines[i].startswith("@@"):
-                    if lines[i].startswith("---") or lines[i].startswith("+++"):
-                        i += 1
-                        continue
-                    hunk_lines.append(lines[i])
-                    i += 1
-
-                hunks.append(
-                    {
-                        "start_line": old_start,
-                        "old_count": old_count,
-                        "new_start": new_start,
-                        "new_count": new_count,
-                        "lines": hunk_lines,
-                    }
-                )
-            else:
-                i += 1
-
-        return hunks
-
-    def _apply_hunk(self, lines: list[str], hunk: dict[str, Any]) -> tuple[bool, list[str]]:
-        """Apply a single hunk to the file"""
-        start = hunk["start_line"] - 1  # Convert to 0-indexed
-        hunk_lines = hunk["lines"]
-
-        new_lines = lines.copy()
-
-        # Collect context and changes
-        old_lines = []
-        new_hunk_lines = []
-
-        for line in hunk_lines:
-            if line.startswith("-"):
-                old_lines.append(line[1:])
-            elif line.startswith("+"):
-                new_hunk_lines.append(line[1:])
-            else:
-                # Context line
-                old_lines.append(line)
-                new_hunk_lines.append(line)
-
-        # Verify old lines match
-        if start + len(old_lines) > len(lines):
-            return False, lines
-
-        for i, old_line in enumerate(old_lines):
-            if start + i < len(lines) and lines[start + i] != old_line:
-                if i < len(old_lines) - 1:  # Allow last line to be partial
-                    return False, lines
-
-        # Apply the hunk
-        new_lines = lines[:start] + new_hunk_lines + lines[start + len(old_lines) :]
-
-        return True, new_lines
-
-    @staticmethod
-    def generate_diff(original: str, modified: str, file_path: str = "file.py") -> str:
-        """Generate unified diff between two strings"""
-        original_lines = original.splitlines(keepends=True)
-        modified_lines = modified.splitlines(keepends=True)
-
-        diff = difflib.unified_diff(
-            original_lines, modified_lines, fromfile=f"a/{file_path}", tofile=f"b/{file_path}"
-        )
-
-        return "".join(diff)
+    shutil.which would also look in the current folder on Windows, so a project could bring its own.
+    """
+    names = ["python.exe"] if WINDOWS else ["python3", "python"]
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        # In WindowsApps, python.exe is usually a placeholder that only opens the Microsoft Store.
+        if os.path.isabs(folder) and Path(folder).name != "WindowsApps":
+            for name in names:
+                if os.path.isfile(program := os.path.join(folder, name)):
+                    return program
+    return sys.executable
 
 
 @register_tool
 class TestRunnerTool(Tool):
-    """Run tests and return results"""
+    """Run pytest"""
 
+    __test__ = False  # not a test itself
     name = "run_tests"
-    description = "Run Python tests using pytest and return results with pass/fail status"
+    description = "Run the project's tests with pytest. The user is asked first."
     parameters = [
-        ToolParameter(
-            name="test_path",
-            type="string",
-            description="Path to test file or directory (e.g., 'tests/' or 'test_module.py')",
-            required=False,
-            default="",
-        ),
-        ToolParameter(
-            name="verbose",
-            type="boolean",
-            description="Show verbose output including passed tests",
-            required=False,
-            default=False,
-        ),
+        ToolParameter("test_path", "string", "File or folder to test (default: all)", False, ""),
+        ToolParameter("verbose", "boolean", "Name every test", False, False),
     ]
     dangerous = True
 
+    def preview(self, args: dict[str, Any]) -> str:
+        return f"pytest {short_path(args.get('test_path') or '')}"
+
     async def execute(self, test_path: str = "", verbose: bool = False) -> ToolResult:
-        import asyncio
-
+        command = [python(), "-m", "pytest", "-v" if verbose else "-q"]
         try:
-            cmd = ["python", "-m", "pytest"]
-
             if test_path:
-                cmd.append(test_path)
-
-            if verbose:
-                cmd.append("-v")
-            else:
-                cmd.append("-q")
-
-            # Run tests with timeout
-            proc = await asyncio.create_subprocess_exec(
-                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-            )
-
-            try:
-                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=60)
-            except asyncio.TimeoutError:
-                proc.kill()
-                await proc.wait()
-                return ToolResult.error("Test execution timed out after 60 seconds")
-
-            stdout_str = stdout.decode("utf-8", errors="replace")
-            stderr_str = stderr.decode("utf-8", errors="replace")
-
-            # Parse results
-            exit_code = proc.returncode
-            passed = exit_code == 0
-
-            output = stdout_str
-            if stderr_str:
-                output += "\n[stderr]\n" + stderr_str
-
-            # Extract summary
-            summary = ""
-            for line in stdout_str.split("\n"):
-                if "passed" in line or "failed" in line or "error" in line:
-                    summary = line
-                    break
-
-            return ToolResult.ok(
-                output=output,
-                passed=passed,
-                exit_code=exit_code,
-                summary=summary or "Tests completed",
-            )
-
-        except FileNotFoundError:
-            return ToolResult.error("pytest not found. Install with: pip install pytest")
-        except Exception as e:
-            return ToolResult.error(f"Error running tests: {e}")
+                command.append(str(workspace_path(test_path)))
+            code, output = await run_process(command, Path.cwd(), 600)
+        except (ValueError, OSError) as e:
+            return ToolResult.fail(str(e))
+        if code is None:
+            return ToolResult.fail("The tests were stopped after 10 minutes.")
+        return ToolResult.ok(f"{output}\n(exit code {code})", passed=code == 0, exit_code=code)
 
 
 @register_tool
 class CodeLinterTool(Tool):
-    """Run code linting with ruff or flake8"""
+    """Check code with ruff"""
 
     name = "lint"
-    description = "Run Python linter (ruff) on code files to check for style issues"
+    description = "Check Python code with ruff. Fixing changes files, so the user is asked first."
     parameters = [
-        ToolParameter(
-            name="file_path",
-            type="string",
-            description="Path to file or directory to lint",
-            required=True,
-        ),
-        ToolParameter(
-            name="fix",
-            type="boolean",
-            description="Automatically fix linting errors where possible",
-            required=False,
-            default=False,
-        ),
+        ToolParameter("file_path", "string", "File or folder to check"),
+        ToolParameter("fix", "boolean", "Fix what can be fixed safely", False, False),
     ]
 
+    def needs_approval(self, args: dict[str, Any]) -> bool:
+        return bool(args.get("fix"))
+
+    def preview(self, args: dict[str, Any]) -> str:
+        return f"ruff check --fix {short_path(args['file_path'])}"
+
     async def execute(self, file_path: str, fix: bool = False) -> ToolResult:
-        import asyncio
-
         try:
-            cmd = ["python", "-m", "ruff", "check"]
-
-            if fix:
-                cmd.append("--fix")
-
-            cmd.append(file_path)
-
-            proc = await asyncio.create_subprocess_exec(
-                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-            )
-
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
-
-            stdout_str = stdout.decode("utf-8", errors="replace")
-            stderr_str = stderr.decode("utf-8", errors="replace")
-
-            output = stdout_str
-            if stderr_str:
-                output += "\n[stderr]\n" + stderr_str
-
-            return ToolResult.ok(
-                output=output,
-                exit_code=proc.returncode,
-                issues_found="All checks passed" not in stdout_str,
-            )
-
-        except FileNotFoundError:
-            return ToolResult.error("ruff not found. Install with: pip install ruff")
-        except Exception as e:
-            return ToolResult.error(f"Error linting: {e}")
+            path = str(workspace_path(file_path))
+            program = python()
+            command = [program, "-m", "ruff", "check", *(["--fix"] if fix else []), path]
+            # Not in the workspace: "python -m" would run a file there that is called ruff.py.
+            code, output = await run_process(command, Path(program).parent, 60)
+        except (ValueError, OSError) as e:
+            return ToolResult.fail(str(e))
+        if code is None:
+            return ToolResult.fail("ruff was stopped after 60 seconds.")
+        if "No module named ruff" in output:
+            return ToolResult.fail("ruff is not installed. Install it with: pip install ruff")
+        return ToolResult.ok(output, exit_code=code, issues_found=code != 0)

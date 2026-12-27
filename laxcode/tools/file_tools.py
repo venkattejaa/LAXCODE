@@ -1,233 +1,190 @@
-"""File operation tools for LAXCODE"""
+"""Reading, changing and finding files"""
 
 from __future__ import annotations
 
+import difflib
 import os
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
-from .base import Tool, ToolParameter, ToolResult, register_tool
+from .base import (
+    Tool,
+    ToolParameter,
+    ToolResult,
+    looks_secret,
+    register_tool,
+    short_path,
+    workspace_path,
+)
+
+# Folders full of files that are not the user's own work.
+SKIP = {
+    ".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".ruff_cache",
+    ".pytest_cache", ".tox",
+}  # fmt: skip
+
+
+def load_text(path: Path) -> str:
+    """The file's exact text, line endings included. Raises ValueError if it is not text."""
+    if not path.exists():
+        raise ValueError(f"File not found: {path}")
+    if not path.is_file():
+        raise ValueError(f"Not a file: {path}")
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError(f"{path.name} is not a UTF-8 text file") from None
+    if "\0" in text:
+        raise ValueError(f"{path.name} is not a text file")
+    return text
+
+
+def save_text(path: Path, text: str) -> None:
+    path.write_bytes(text.encode("utf-8"))  # bytes, so line endings stay as they are
+
+
+def walk(root: Path) -> Iterator[Path]:
+    """Every file under a folder that is still inside the workspace, skipping SKIP."""
+    workspace = Path.cwd().resolve()
+    for folder, names, files in os.walk(root):
+        names[:] = sorted(n for n in names if n not in SKIP)
+        for name in sorted(files):
+            path = Path(folder, name)
+            if path.resolve().is_relative_to(workspace):  # a link can point anywhere
+                yield path
 
 
 @register_tool
 class FileReadTool(Tool):
-    """Read file contents"""
+    """Read a file"""
 
     name = "read"
-    description = "Read the contents of a file at the specified path. Use this when you need to examine the contents of an existing file."
+    description = "Read a text file in the workspace, with line numbers."
     parameters = [
-        ToolParameter(
-            name="file_path",
-            type="string",
-            description="The absolute path to the file to read",
-            required=True,
-        ),
-        ToolParameter(
-            name="offset",
-            type="integer",
-            description="Line number to start reading from (1-indexed)",
-            required=False,
-            default=1,
-        ),
-        ToolParameter(
-            name="limit",
-            type="integer",
-            description="Maximum number of lines to read",
-            required=False,
-            default=2000,
-        ),
+        ToolParameter("file_path", "string", "Path of the file"),
+        ToolParameter("offset", "integer", "First line to read, counted from 1", False, 1),
+        ToolParameter("limit", "integer", "How many lines to read", False, 2000),
     ]
+
+    def needs_approval(self, args: dict[str, Any]) -> bool:
+        return looks_secret(args["file_path"])
+
+    def preview(self, args: dict[str, Any]) -> str:
+        return (
+            f"{short_path(args['file_path'])}\nThis file may hold passwords or keys. "
+            "Its text would be sent to your AI provider."
+        )
 
     async def execute(self, file_path: str, offset: int = 1, limit: int = 2000) -> ToolResult:
         try:
-            path = Path(file_path).resolve()
-
-            # Security check - ensure file is within workspace
-            cwd = Path(os.getcwd()).resolve()
-            if not str(path).startswith(str(cwd)):
-                return ToolResult.error(
-                    f"Security error: Cannot read files outside of workspace. "
-                    f"Path: {path} is not within {cwd}"
-                )
-
-            if not path.exists():
-                return ToolResult.error(f"File not found: {file_path}")
-
-            if not path.is_file():
-                return ToolResult.error(f"Path is not a file: {file_path}")
-
-            # Read the file
-            content = path.read_text(encoding="utf-8", errors="replace")
-            lines = content.split("\n")
-
-            # Apply offset and limit
-            start_line = max(0, offset - 1)
-            end_line = min(len(lines), start_line + limit)
-
-            selected_lines = lines[start_line:end_line]
-            result_content = "\n".join(selected_lines)
-
-            # Add line numbers
-            numbered_lines = []
-            for i, line in enumerate(selected_lines, start=start_line + 1):
-                numbered_lines.append(f"{i}: {line}")
-
-            numbered_content = "\n".join(numbered_lines)
-            total_lines = len(lines)
-
-            return ToolResult.ok(
-                output=numbered_content,
-                file_path=str(path),
-                total_lines=total_lines,
-                lines_read=len(selected_lines),
-                start_line=start_line + 1,
-                end_line=end_line,
-            )
-
-        except PermissionError:
-            return ToolResult.error(f"Permission denied: {file_path}")
-        except Exception as e:
-            return ToolResult.error(f"Error reading file: {e}")
+            path = workspace_path(file_path)
+            lines = load_text(path).splitlines()
+        except (ValueError, OSError) as e:
+            return ToolResult.fail(str(e))
+        start = max(offset, 1)
+        chosen = lines[start - 1 : start - 1 + max(limit, 1)]
+        text = "\n".join(f"{i}: {line}" for i, line in enumerate(chosen, start))
+        end = start + len(chosen) - 1
+        if end < len(lines):
+            text += f"\n(lines {start} to {end} of {len(lines)})"
+        return ToolResult.ok(
+            text or "(the file is empty)",
+            file_path=str(path),
+            total_lines=len(lines),
+            start_line=start,
+            end_line=end,
+        )
 
 
 @register_tool
 class FileEditTool(Tool):
-    """Edit file contents"""
+    """Create a file, or replace text in one"""
 
     name = "edit"
-    description = "Edit a file by replacing text. Use this to make precise changes to files."
+    description = (
+        "Replace text in a file, or create a new file. old_string must match the file exactly and "
+        "appear once. To create a file, use an empty old_string."
+    )
     parameters = [
-        ToolParameter(
-            name="file_path",
-            type="string",
-            description="The absolute path to the file to edit",
-            required=True,
-        ),
-        ToolParameter(
-            name="old_string",
-            type="string",
-            description="The text to replace (must match exactly, including indentation)",
-            required=True,
-        ),
-        ToolParameter(
-            name="new_string", type="string", description="The text to replace with", required=True
-        ),
+        ToolParameter("file_path", "string", "Path of the file"),
+        ToolParameter("old_string", "string", "The text to replace, or empty for a new file"),
+        ToolParameter("new_string", "string", "The text to put there"),
     ]
+    dangerous = True
+
+    def preview(self, args: dict[str, Any]) -> str:
+        old, new = args["old_string"], args["new_string"]
+        title = f"{short_path(args['file_path'])}{'' if old else '  (new file)'}"
+        lines = list(difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=2))
+        return "\n".join([title, *(lines[2:] or ["(only the end of a line changes)"])])
 
     async def execute(self, file_path: str, old_string: str, new_string: str) -> ToolResult:
         try:
-            path = Path(file_path).resolve()
-
-            # Security check
-            cwd = Path(os.getcwd()).resolve()
-            if not str(path).startswith(str(cwd)):
-                return ToolResult.error("Security error: Cannot edit files outside of workspace")
-
-            # Handle creating new files
+            path = workspace_path(file_path)
             if old_string == "":
-                # Create new file
+                if path.exists() and (not path.is_file() or path.stat().st_size):
+                    return ToolResult.fail(
+                        f"{file_path} already exists. Read it, then replace part of it."
+                    )
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(new_string, encoding="utf-8")
-                return ToolResult.ok(
-                    output=f"Successfully created {file_path}",
-                    file_path=str(path),
-                    lines_changed=new_string.count("\n") + 1,
-                    start_line=1,
+                save_text(path, new_string)
+                return ToolResult.ok(f"Created {file_path}", file_path=str(path), start_line=1)
+
+            text = load_text(path)
+            old, new = old_string, new_string
+            if "\r\n" in text:  # the model writes \n, but the file must keep its own line endings
+                old, new = (s.replace("\r\n", "\n").replace("\n", "\r\n") for s in (old, new))
+                if old not in text:  # a file with both kinds
+                    old, new = old_string, new_string
+            found = text.count(old)
+            if found == 0:
+                return ToolResult.fail(
+                    f"Text not found in {file_path}. Read the file and copy the text exactly."
                 )
-
-            if not path.exists():
-                return ToolResult.error(f"File not found: {file_path}")
-
-            if not path.is_file():
-                return ToolResult.error(f"Path is not a file: {file_path}")
-
-            content = path.read_text(encoding="utf-8", errors="replace")
-
-            # Count occurrences
-            occurrences = content.count(old_string)
-
-            if occurrences == 0:
-                return ToolResult.error(f"Text not found in file: {repr(old_string[:50])}...")
-
-            if occurrences > 1:
-                return ToolResult.error(
-                    f"Multiple occurrences found ({occurrences}). "
-                    f"Please make the old_string more specific to match exactly one location."
+            if found > 1:
+                return ToolResult.fail(
+                    f"Multiple matches: the text appears {found} times. Include more lines around it."
                 )
-
-            # Perform the replacement
-            new_content = content.replace(old_string, new_string, 1)
-
-            # Write back
-            path.write_text(new_content, encoding="utf-8")
-
-            # Calculate line numbers
-            lines_before = content[: content.index(old_string)].count("\n") + 1
-            lines_after = new_content.count("\n") - content.count("\n")
-
+            save_text(path, text.replace(old, new, 1))
+            line = text[: text.index(old)].count("\n") + 1
             return ToolResult.ok(
-                output=f"Successfully edited {file_path}",
-                file_path=str(path),
-                lines_changed=lines_after + 1,
-                start_line=lines_before,
+                f"Changed {file_path} at line {line}", file_path=str(path), start_line=line
             )
-
-        except PermissionError:
-            return ToolResult.error(f"Permission denied: {file_path}")
-        except Exception as e:
-            return ToolResult.error(f"Error editing file: {e}")
+        except (ValueError, OSError) as e:
+            return ToolResult.fail(str(e))
 
 
 @register_tool
 class GlobTool(Tool):
-    """Find files by pattern"""
+    """Find files by name"""
 
     name = "glob"
-    description = "Find files matching a glob pattern. Use this to explore the codebase structure."
+    description = "Find files and folders by pattern, such as '**/*.py' or 'src/*.js'."
     parameters = [
-        ToolParameter(
-            name="pattern",
-            type="string",
-            description="Glob pattern to match (e.g., '**/*.py', 'src/**/*.js')",
-            required=True,
-        ),
-        ToolParameter(
-            name="path",
-            type="string",
-            description="Directory to search in (default: current directory)",
-            required=False,
-            default="",
-        ),
+        ToolParameter("pattern", "string", "The pattern"),
+        ToolParameter("path", "string", "Folder to look in (default: the workspace)", False, ""),
     ]
+    LIMIT = 300
 
     async def execute(self, pattern: str, path: str = "") -> ToolResult:
         try:
-            search_path = Path(path) if path else Path(os.getcwd())
-            search_path = search_path.resolve()
-
-            if not search_path.exists():
-                return ToolResult.error(f"Path not found: {path}")
-
-            if not search_path.is_dir():
-                return ToolResult.error(f"Path is not a directory: {path}")
-
-            # Find matching files
-            matches = sorted(search_path.glob(pattern), key=lambda p: (p.is_file(), p.name))
-
-            # Format results
-            lines = []
-            for match in matches:
-                rel_path = match.relative_to(search_path)
-                file_type = "📄" if match.is_file() else "📁"
-                lines.append(f"{file_type} {rel_path}")
-
-            output = "\n".join(lines) if lines else "No files found matching the pattern"
-
-            return ToolResult.ok(
-                output=output,
-                matches_found=len(matches),
-                pattern=pattern,
-                search_path=str(search_path),
-            )
-
-        except Exception as e:
-            return ToolResult.error(f"Error globbing: {e}")
+            root = workspace_path(path)
+            if not root.is_dir():
+                return ToolResult.fail(f"Not a folder: {path}")
+            workspace = Path.cwd().resolve()
+            found = [
+                match
+                for match in root.glob(pattern)
+                if match.resolve().is_relative_to(workspace) and not SKIP & set(match.parts)
+            ]
+        except (ValueError, OSError, NotImplementedError, IndexError) as e:
+            return ToolResult.fail(str(e) or f"Bad pattern: {pattern}")
+        names = sorted(
+            os.path.relpath(m, root).replace(os.sep, "/") + ("/" if m.is_dir() else "")
+            for m in found
+        )
+        lines = names[: self.LIMIT]
+        if len(names) > self.LIMIT:
+            lines.append(f"... and {len(names) - self.LIMIT} more")
+        return ToolResult.ok("\n".join(lines) or "Nothing matches", matches_found=len(names))

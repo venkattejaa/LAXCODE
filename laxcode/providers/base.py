@@ -1,133 +1,153 @@
-"""Base provider interface for LAXCODE"""
+"""What every provider shares: messages, tool calls, answers and clear errors."""
 
 from __future__ import annotations
 
 import abc
-from collections.abc import AsyncIterator
+import asyncio
+import json
+import re
 from dataclasses import dataclass, field
-from enum import Enum
 from typing import Any
 
+import aiohttp
 
-class MessageRole(Enum):
-    SYSTEM = "system"
-    USER = "user"
-    ASSISTANT = "assistant"
-    TOOL = "tool"
+# Models in a provider's list that cannot hold a conversation.
+NOT_CHAT = re.compile(
+    r"embed|rerank|retriev|guard|safety|reward|parse|whisper|tts|translate|clip|gliner|detector"
+    r"|calibration|deci[ds]|moderation|dall-e|image|audio|realtime|transcribe|sora",
+    re.I,
+)
 
 
-@dataclass
-class Message:
-    """A message in the conversation"""
-
-    role: MessageRole
-    content: str
-    name: str | None = None
-    tool_calls: list[dict[str, Any]] | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        result = {
-            "role": self.role.value,
-            "content": self.content,
-        }
-        if self.name:
-            result["name"] = self.name
-        if self.tool_calls:
-            result["tool_calls"] = self.tool_calls
-        return result
-
-    @classmethod
-    def system(cls, content: str) -> Message:
-        return cls(role=MessageRole.SYSTEM, content=content)
-
-    @classmethod
-    def user(cls, content: str) -> Message:
-        return cls(role=MessageRole.USER, content=content)
-
-    @classmethod
-    def assistant(cls, content: str, tool_calls: list[dict] | None = None) -> Message:
-        return cls(role=MessageRole.ASSISTANT, content=content, tool_calls=tool_calls)
+class ProviderError(RuntimeError):
+    """A problem described in words the user can act on."""
 
 
 @dataclass
 class ToolCall:
-    """A tool call from the model"""
+    """A tool call from the model. The arguments are None if they could not be read."""
 
     id: str
     name: str
-    arguments: dict[str, Any]
+    arguments: dict[str, Any] | None
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "id": self.id,
-            "type": "function",
-            "function": {"name": self.name, "arguments": str(self.arguments)},
-        }
+
+@dataclass
+class Message:
+    """One message. The role is system, user, assistant or tool."""
+
+    role: str
+    content: str
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    tool_call_id: str = ""
+    raw: Any = None  # the provider's own form of an answer, to send back unchanged
 
 
 @dataclass
 class Response:
-    """Response from the LLM"""
+    """An answer from the model"""
 
     content: str
     tool_calls: list[ToolCall] = field(default_factory=list)
     input_tokens: int = 0
     output_tokens: int = 0
     model: str = ""
-    finish_reason: str | None = None
-    raw_response: Any | None = None
+    finish_reason: str = ""
+    raw: Any = None
 
 
 @dataclass
 class ProviderConfig:
-    """Configuration for a provider"""
+    """Settings for a provider"""
 
-    api_key: str
-    base_url: str | None = None
-    model: str = ""
-    temperature: float = 0.7
-    max_tokens: int = 4096
+    model: str
+    api_key: str = ""
+    base_url: str = ""
+    temperature: float = 0.3
     top_p: float = 0.95
-    timeout: float = 120.0
-
-    def __post_init__(self):
-        if not self.api_key:
-            raise ValueError("API key is required")
+    max_tokens: int = 16384
+    timeout: float = 300.0
 
 
 class Provider(abc.ABC):
-    """Base class for LLM providers"""
+    """Base class for providers"""
+
+    label = ""
+    default_base_url = ""
+    default_model = ""
+    retry_wait = 2.0
 
     def __init__(self, config: ProviderConfig):
         self.config = config
+        self.base_url = (config.base_url or self.default_base_url).rstrip("/")
+        self.session: aiohttp.ClientSession | None = None
 
     @abc.abstractmethod
     async def chat(self, messages: list[Message], tools: list[dict] | None = None) -> Response:
-        """Send a chat request and get a complete response"""
-        pass
+        """Send the conversation and get one complete answer"""
 
     @abc.abstractmethod
-    async def chat_stream(
-        self, messages: list[Message], tools: list[dict] | None = None
-    ) -> AsyncIterator[str]:
-        """Send a chat request and stream the response"""
-        pass
+    def _headers(self) -> dict[str, str]:
+        """The headers that sign a request"""
 
-    @abc.abstractmethod
-    def get_available_models(self) -> list[str]:
-        """Get list of available models"""
-        pass
+    async def list_models(self) -> list[str]:
+        """The chat models this provider offers right now"""
+        data = await self._request("GET", "/models")
+        try:
+            names = {m["id"] for m in data["data"]}
+        except (KeyError, TypeError):
+            raise ProviderError(f"{self.label} sent a model list I can't read.") from None
+        return sorted((n for n in names if not NOT_CHAT.search(n)), key=str.lower)
 
-    @property
-    @abc.abstractmethod
-    def name(self) -> str:
-        """Provider name"""
-        pass
+    async def _request(self, method: str, path: str, body: dict | None = None) -> dict[str, Any]:
+        if self.session is None:
+            timeout = aiohttp.ClientTimeout(total=self.config.timeout, connect=20)
+            self.session = aiohttp.ClientSession(timeout=timeout)
+        status, text = 0, ""
+        for attempt in range(3):
+            try:
+                async with self.session.request(
+                    method, self.base_url + path, headers=self._headers(), json=body
+                ) as r:
+                    status, text = r.status, await r.text(errors="replace")
+            except asyncio.TimeoutError:
+                raise ProviderError(
+                    f"{self.label} did not answer within {self.config.timeout:.0f} seconds."
+                ) from None
+            except aiohttp.ClientConnectorError:
+                raise ProviderError(
+                    f"Could not connect to {self.label} at {self.base_url}."
+                ) from None
+            except aiohttp.ClientError as e:  # the connection dropped part-way
+                status, text = 0, str(e) or "the connection dropped"
+            if status not in (0, 429, 502, 503, 529) or attempt == 2:
+                break
+            await asyncio.sleep(self.retry_wait * 2**attempt)
+        if status != 200:
+            raise ProviderError(self._explain(status, text))
+        try:
+            return json.loads(text)
+        except ValueError:
+            raise ProviderError(f"{self.label} sent an answer that is not JSON.") from None
 
-    def _count_tokens(self, text: str) -> int:
-        """Rough token estimation"""
-        return len(text) // 4
+    def _explain(self, status: int, text: str) -> str:
+        if self.config.api_key:
+            text = text.replace(self.config.api_key, "[key]")
+        detail = " ".join(text.split())[:300]
+        if status in (401, 403):
+            return (
+                f"{self.label} did not accept the API key. Run 'laxcode setup' to enter it again."
+            )
+        if status in (404, 410):
+            return (
+                f"{self.label} does not offer {self.config.model}. Run 'laxcode models' to see what "
+                f"it has, then 'laxcode setup' to choose one. ({status}: {detail})"
+            )
+        if status == 0:
+            return f"The connection to {self.label} kept dropping ({detail})."
+        return f"{self.label} answered {status}: {detail}"
 
-    def prepare_messages(self, messages: list[Message]) -> list[dict[str, Any]]:
-        """Convert messages to provider format"""
-        return [msg.to_dict() for msg in messages]
+    async def close(self) -> None:
+        if self.session:
+            await self.session.close()
+            self.session = None

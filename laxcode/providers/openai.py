@@ -1,157 +1,113 @@
-"""OpenAI API Provider for LAXCODE"""
+"""OpenAI, and every server that speaks the same language"""
 
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator
+import re
+from typing import Any
 
-import aiohttp
+from .base import Message, Provider, ProviderError, Response, ToolCall
 
-from .base import Message, Provider, ProviderConfig, Response, ToolCall
+
+def read_arguments(text: Any) -> dict[str, Any] | None:
+    """The arguments of a tool call, or None if the model did not send a JSON object."""
+    if text in (None, ""):
+        return {}
+    try:
+        data = json.loads(text) if isinstance(text, str) else text
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
 
 
 class OpenAIProvider(Provider):
-    """OpenAI API Provider"""
+    """OpenAI"""
 
-    DEFAULT_BASE_URL = "https://api.openai.com/v1"
+    label = "OpenAI"
+    default_base_url = "https://api.openai.com/v1"
 
-    AVAILABLE_MODELS = {
-        "gpt-4o": "gpt-4o",
-        "gpt-4o-mini": "gpt-4o-mini",
-        "gpt-4-turbo": "gpt-4-turbo",
-        "gpt-4": "gpt-4",
-        "gpt-3.5-turbo": "gpt-3.5-turbo",
-    }
+    def _headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.config.api_key}"} if self.config.api_key else {}
 
-    def __init__(self, config: ProviderConfig):
-        super().__init__(config)
-        if not config.base_url:
-            config.base_url = self.DEFAULT_BASE_URL
-        self.session: aiohttp.ClientSession | None = None
+    def _limits(self) -> dict[str, Any]:
+        return {"max_completion_tokens": self.config.max_tokens}
 
-    @property
-    def name(self) -> str:
-        return "OpenAI"
+    @staticmethod
+    def _message(m: Message) -> dict[str, Any]:
+        out: dict[str, Any] = {"role": m.role, "content": m.content}
+        if m.tool_calls:
+            out["tool_calls"] = [
+                {
+                    "id": c.id,
+                    "type": "function",
+                    "function": {"name": c.name, "arguments": json.dumps(c.arguments or {})},
+                }
+                for c in m.tool_calls
+            ]
+        if m.role == "tool":
+            out["tool_call_id"] = m.tool_call_id
+        return out
 
-    def _get_headers(self) -> dict[str, str]:
-        return {
-            "Authorization": f"Bearer {self.config.api_key}",
-            "Content-Type": "application/json",
-        }
-
-    async def _ensure_session(self) -> aiohttp.ClientSession:
-        if self.session is None or self.session.closed:
-            self.session = aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=self.config.timeout)
-            )
-        return self.session
+    def _messages(self, messages: list[Message]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for m in messages:
+            if m.role == "assistant" and not m.content.strip() and not m.tool_calls:
+                continue  # some servers refuse an empty answer, or two user messages in a row
+            if m.role == "user" and out and out[-1]["role"] == "user":
+                out[-1]["content"] += "\n\n" + m.content
+            else:
+                out.append(self._message(m))
+        return out
 
     async def chat(self, messages: list[Message], tools: list[dict] | None = None) -> Response:
-        """Send chat request and get complete response"""
-        session = await self._ensure_session()
-
-        model = self.config.model or "gpt-4o-mini"
-
-        payload = {
-            "model": model,
-            "messages": self.prepare_messages(messages),
-            "temperature": self.config.temperature,
-            "max_tokens": self.config.max_tokens,
-            "top_p": self.config.top_p,
-            "stream": False,
+        body = {
+            "model": self.config.model,
+            "messages": self._messages(messages),
+            **self._limits(),
         }
-
         if tools:
-            payload["tools"] = tools
-
+            body["tools"] = tools
+        data = await self._request("POST", "/chat/completions", body)
         try:
-            async with session.post(
-                f"{self.config.base_url}/chat/completions",
-                headers=self._get_headers(),
-                json=payload,
-            ) as response:
-                response.raise_for_status()
-                data = await response.json()
-
-                choice = data["choices"][0]
-                message = choice["message"]
-
-                tool_calls = []
-                if "tool_calls" in message:
-                    for tc in message["tool_calls"]:
-                        if tc["type"] == "function":
-                            tool_calls.append(
-                                ToolCall(
-                                    id=tc["id"],
-                                    name=tc["function"]["name"],
-                                    arguments=json.loads(tc["function"]["arguments"]),
-                                )
-                            )
-
-                return Response(
-                    content=message.get("content", ""),
-                    tool_calls=tool_calls,
-                    input_tokens=data.get("usage", {}).get("prompt_tokens", 0),
-                    output_tokens=data.get("usage", {}).get("completion_tokens", 0),
-                    model=model,
-                    finish_reason=choice.get("finish_reason"),
-                    raw_response=data,
+            choice = data["choices"][0]
+            message = choice["message"]
+            calls = [
+                ToolCall(
+                    c.get("id") or f"call_{i}",
+                    c["function"]["name"],
+                    read_arguments(c["function"].get("arguments")),
                 )
+                for i, c in enumerate(message.get("tool_calls") or [])
+            ]
+            text = message.get("content") or ""
+            # Some models put their private thinking in front of the answer.
+            text = re.sub(r"^\s*<think>.*?(</think>|\Z)\s*", "", text, flags=re.S)
+        except (KeyError, IndexError, TypeError, AttributeError):
+            raise ProviderError(f"{self.label} sent an answer I can't read.") from None
+        usage = data.get("usage") or {}
+        return Response(
+            content=text,
+            tool_calls=calls,
+            input_tokens=usage.get("prompt_tokens") or 0,
+            output_tokens=usage.get("completion_tokens") or 0,
+            model=self.config.model,
+            finish_reason=choice.get("finish_reason") or "",
+        )
 
-        except aiohttp.ClientError as e:
-            raise RuntimeError(f"OpenAI API error: {e}") from e
 
-    async def chat_stream(self, messages: list[Message]) -> AsyncIterator[str]:
-        """Stream chat response"""
-        session = await self._ensure_session()
+class CompatibleProvider(OpenAIProvider):
+    """Servers that use OpenAI's format with the older setting names"""
 
-        model = self.config.model or "gpt-4o-mini"
-
-        payload = {
-            "model": model,
-            "messages": self.prepare_messages(messages),
-            "temperature": self.config.temperature,
+    def _limits(self) -> dict[str, Any]:
+        return {
             "max_tokens": self.config.max_tokens,
+            "temperature": self.config.temperature,
             "top_p": self.config.top_p,
-            "stream": True,
         }
 
-        try:
-            async with session.post(
-                f"{self.config.base_url}/chat/completions",
-                headers=self._get_headers(),
-                json=payload,
-            ) as response:
-                response.raise_for_status()
 
-                async for line in response.content:
-                    line = line.decode("utf-8").strip()
+class LocalProvider(CompatibleProvider):
+    """A model on this computer, in Ollama, LM Studio, llama.cpp or a similar app"""
 
-                    if not line or line.startswith(":"):
-                        continue
-
-                    if line.startswith("data: "):
-                        data = line[6:]
-
-                        if data == "[DONE]":
-                            break
-
-                        try:
-                            chunk = json.loads(data)
-                            if "choices" in chunk and chunk["choices"]:
-                                delta = chunk["choices"][0].get("delta", {})
-                                if "content" in delta:
-                                    yield delta["content"]
-                        except json.JSONDecodeError:
-                            continue
-
-        except aiohttp.ClientError as e:
-            raise RuntimeError(f"OpenAI streaming error: {e}") from e
-
-    def get_available_models(self) -> list[str]:
-        return list(self.AVAILABLE_MODELS.keys())
-
-    async def close(self) -> None:
-        if self.session and not self.session.closed:
-            await self.session.close()
-            self.session = None
+    label = "The local model server"
+    default_base_url = "http://127.0.0.1:11434/v1"  # Ollama

@@ -1,232 +1,161 @@
-"""Shell command tools for LAXCODE"""
+"""Shell commands and folder listings"""
 
 from __future__ import annotations
 
 import asyncio
 import os
-import platform
+import re
+import signal
+import sys
 from pathlib import Path
 
-from .base import Tool, ToolParameter, ToolResult, register_tool
+from .base import Tool, ToolParameter, ToolResult, register_tool, short_path, workspace_path
+from .file_tools import SKIP
+
+WINDOWS = sys.platform == "win32"
+_START = r"(?:^|[;&|(\n]\s*|\bsudo\s+)"  # where a new command begins
+_END = r"\s*(?:$|[;&|)\n])"
+_ROOTS = r"[\"']?(?:/|~|\.|\.\.|\*|\$HOME|[a-z]:[\\/]?|\\|%userprofile%)[\"']?(?:[\\/]?\*)?/?"
+# A second line of defence: these are refused even if the user says yes by mistake.
+BLOCKED = {
+    "deletes a whole disk, home or project folder": (
+        rf"{_START}rm\s+(?=[^;&|\n]*-\w*r)(?:-\S+\s+)+(?:\S+\s+)*{_ROOTS}{_END}"
+        rf"|{_START}(?:rd|rmdir|del|erase)\s+(?=[^;&|\n]*/s\b)(?:/\w\s+)+{_ROOTS}{_END}"
+    ),
+    "formats a disk": rf"{_START}(?:mkfs\b|format(?:\.com)?\s+[a-z]:)",
+    "writes straight to a disk": r"\bof=/dev/(?!null)|>\s*/dev/(?:sd|hd|nvme|disk|mmcblk)",
+    "shuts the computer down": rf"{_START}(?:shutdown|reboot|poweroff|halt|init\s+[06])\b",
+    "changes the Windows registry": rf"{_START}reg(?:\.exe)?\s+delete\b",
+    "is a fork bomb": r":\(\)\s*\{",
+}
+
+
+def blocked(command: str) -> str | None:
+    """Why this command is never run, or None"""
+    for reason, pattern in BLOCKED.items():
+        if re.search(pattern, command, re.IGNORECASE):
+            return reason
+    return None
+
+
+async def run_process(argv: list[str] | str, cwd: Path, seconds: float) -> tuple[int | None, str]:
+    """Run a program, or a shell command if given a string. Returns (None, ...) if it took too long.
+
+    It gets no keyboard, so it can't wait for an answer, and everything it started ends with it.
+    """
+    options = {
+        "stdin": asyncio.subprocess.DEVNULL,
+        "stdout": asyncio.subprocess.PIPE,
+        "stderr": asyncio.subprocess.STDOUT,
+        "cwd": str(cwd),
+        "start_new_session": not WINDOWS,
+    }
+    if isinstance(argv, str):
+        process = await asyncio.create_subprocess_shell(argv, **options)
+    else:
+        process = await asyncio.create_subprocess_exec(*argv, **options)
+    try:
+        output, _ = await asyncio.wait_for(process.communicate(), timeout=seconds)
+    except asyncio.TimeoutError:
+        return None, ""
+    finally:
+        if process.returncode is None:
+            await _stop(process)
+    return process.returncode, output.decode("utf-8", errors="replace").replace("\r\n", "\n")
+
+
+async def _stop(process: asyncio.subprocess.Process) -> None:
+    """End a program and everything it started"""
+    if WINDOWS:
+        # The full path, because Windows looks for programs in the current folder first.
+        taskkill = os.path.join(os.environ["SYSTEMROOT"], "System32", "taskkill.exe")
+        killer = await asyncio.create_subprocess_exec(
+            taskkill, "/T", "/F", "/PID", str(process.pid),
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+        )  # fmt: skip
+        await killer.wait()
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    await process.wait()
 
 
 @register_tool
 class BashTool(Tool):
-    """Execute shell commands"""
+    """Run a shell command"""
 
     name = "bash"
-    description = "Execute a bash command. Use this to run shell commands, check files, install packages, etc."
+    description = (
+        f"Run a shell command with {'cmd.exe on Windows' if WINDOWS else '/bin/sh'}. The user is "
+        "asked first. It gets no keyboard input. For Python tests, use run_tests instead."
+    )
     parameters = [
-        ToolParameter(
-            name="command", type="string", description="The bash command to execute", required=True
-        ),
-        ToolParameter(
-            name="description",
-            type="string",
-            description="Brief description of what the command does",
-            required=False,
-            default="",
-        ),
-        ToolParameter(
-            name="timeout",
-            type="integer",
-            description="Timeout in seconds (default: 120)",
-            required=False,
-            default=120,
-        ),
-        ToolParameter(
-            name="workdir",
-            type="string",
-            description="Working directory for the command (default: current directory)",
-            required=False,
-            default="",
-        ),
+        ToolParameter("command", "string", "The command"),
+        ToolParameter("timeout", "integer", "Seconds before it is stopped", False, 120),
+        ToolParameter("workdir", "string", "Folder to run it in (default: the workspace)", False),
     ]
     dangerous = True
 
-    async def execute(
-        self, command: str, description: str = "", timeout: int = 120, workdir: str = ""
-    ) -> ToolResult:
-        """Execute a bash command with safety checks"""
+    def preview(self, args) -> str:
+        folder = short_path(args.get("workdir") or "")
+        return args["command"] + (f"\nin the folder {folder}" if folder != "." else "")
+
+    async def execute(self, command: str, timeout: int = 120, workdir: str = "") -> ToolResult:
+        if reason := blocked(command):
+            return ToolResult.fail(f"Security error: refused, because this command {reason}.")
         try:
-            # Security: Check for dangerous commands
-            dangerous_commands = [
-                "rm -rf /",
-                "rm -rf ~",
-                "rm -rf /*",
-                "rm -rf .",
-                "> /dev/sda",
-                "mkfs.",
-                "dd if=/dev/zero",
-                ":(){ :|:& };:",
-                "del /f /s /q",
-                "format ",
-                "rd /s /q",
-                "reg delete",
-                "shutdown",
-                "reboot",
-                "poweroff",
-                "halt",
-                "init 0",
-                "init 6",
-            ]
-
-            cmd_lower = command.lower()
-            for dangerous in dangerous_commands:
-                if dangerous in cmd_lower:
-                    return ToolResult.error(
-                        f"Security error: Dangerous command detected: {dangerous}"
-                    )
-
-            # Determine working directory
-            cwd = Path(workdir) if workdir else Path(os.getcwd())
-            cwd = cwd.resolve()
-
-            # Security check for workdir
-            if workdir:
-                current_dir = Path(os.getcwd()).resolve()
-                if not str(cwd).startswith(str(current_dir)):
-                    return ToolResult.error(
-                        "Security error: Cannot execute commands outside of workspace"
-                    )
-
-            # Execute command
-            if platform.system() == "Windows":
-                # Windows execution
-                process = await asyncio.create_subprocess_shell(
-                    command,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    cwd=str(cwd),
-                    shell=True,
-                )
-            else:
-                # Unix execution
-                process = await asyncio.create_subprocess_shell(
-                    command,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    cwd=str(cwd),
-                    shell=True,
-                )
-
-            try:
-                stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-            except asyncio.TimeoutError:
-                process.kill()
-                await process.wait()
-                return ToolResult.error(f"Command timed out after {timeout} seconds")
-
-            # Decode output
-            stdout_str = stdout.decode("utf-8", errors="replace") if stdout else ""
-            stderr_str = stderr.decode("utf-8", errors="replace") if stderr else ""
-
-            # Build result
-            output_parts = []
-            if stdout_str:
-                output_parts.append(stdout_str)
-            if stderr_str:
-                output_parts.append(f"[stderr]\n{stderr_str}")
-
-            output = "\n".join(output_parts) if output_parts else "(no output)"
-
-            success = process.returncode == 0
-
-            if success:
-                return ToolResult.ok(
-                    output=output,
-                    return_code=process.returncode,
-                    command=command,
-                    description=description or "Shell command executed",
-                )
-            else:
-                return ToolResult.error(
-                    f"Command failed with exit code {process.returncode}\n{output}",
-                    return_code=process.returncode,
-                    command=command,
-                    stdout=stdout_str,
-                    stderr=stderr_str,
-                )
-
-        except Exception as e:
-            return ToolResult.error(f"Error executing command: {e}")
+            cwd = workspace_path(workdir)
+            code, output = await run_process(command, cwd, max(1, min(timeout, 1800)))
+        except (ValueError, OSError) as e:
+            return ToolResult.fail(str(e))
+        if code is None:
+            return ToolResult.fail(f"Stopped after {timeout} seconds.")
+        if code != 0:
+            return ToolResult.fail(f"Exit code {code}\n{output}", return_code=code)
+        return ToolResult.ok(output or "(no output)", return_code=0)
 
 
 @register_tool
 class ViewTool(Tool):
-    """View directory contents"""
+    """Show what is in a folder"""
 
     name = "view"
-    description = "View the contents of a directory. Use this to explore the file system."
+    description = "List a folder in the workspace, with file sizes."
     parameters = [
-        ToolParameter(
-            name="path",
-            type="string",
-            description="Directory path to view (default: current directory)",
-            required=False,
-            default="",
-        ),
-        ToolParameter(
-            name="depth",
-            type="integer",
-            description="How many levels deep to show (default: 1)",
-            required=False,
-            default=1,
-        ),
+        ToolParameter("path", "string", "The folder (default: the workspace)", False, ""),
+        ToolParameter("depth", "integer", "How many levels of folders to open", False, 1),
     ]
+    LIMIT = 300
 
     async def execute(self, path: str = "", depth: int = 1) -> ToolResult:
         try:
-            target_path = Path(path) if path else Path(os.getcwd())
-            target_path = target_path.resolve()
+            root = workspace_path(path)
+            if not root.is_dir():
+                return ToolResult.fail(f"Not a folder: {path}")
+            lines = self._tree(root, max(0, min(depth, 10)))
+        except (ValueError, OSError) as e:
+            return ToolResult.fail(str(e))
+        shown = lines[: self.LIMIT]
+        if len(lines) > self.LIMIT:
+            shown.append(f"... and {len(lines) - self.LIMIT} more")
+        return ToolResult.ok("\n".join([f"{root}", *shown]), entries_found=len(lines))
 
-            if not target_path.exists():
-                return ToolResult.error(f"Path not found: {path}")
-
-            if not target_path.is_dir():
-                return ToolResult.error(f"Path is not a directory: {path}")
-
-            def format_tree(p: Path, level: int = 0, max_depth: int = 1) -> list[str]:
-                lines = []
-                if level > max_depth:
-                    return lines
-
+    def _tree(self, folder: Path, depth: int, indent: str = "  ") -> list[str]:
+        try:
+            entries = sorted(folder.iterdir(), key=lambda e: (e.is_file(), e.name.lower()))
+        except PermissionError:
+            return [f"{indent}(no permission)"]
+        lines = []
+        for entry in entries:
+            if entry.is_dir():
+                lines.append(f"{indent}{entry.name}/")
+                if depth > 0 and entry.name not in SKIP and not entry.is_symlink():
+                    lines += self._tree(entry, depth - 1, indent + "  ")
+            else:
                 try:
-                    entries = sorted(p.iterdir(), key=lambda e: (e.is_file(), e.name.lower()))
-                except PermissionError:
-                    return [f"{'  ' * level}[Permission Denied]"]
-
-                for i, entry in enumerate(entries):
-                    is_last = i == len(entries) - 1
-                    prefix = "  " * level + ("└── " if is_last else "├── ")
-
-                    if entry.is_dir():
-                        lines.append(f"{prefix}📁 {entry.name}/")
-                        if level < max_depth:
-                            lines.extend(format_tree(entry, level + 1, max_depth))
-                    else:
-                        size = entry.stat().st_size
-                        size_str = f" ({self._format_size(size)})" if size > 0 else ""
-                        lines.append(f"{prefix}📄 {entry.name}{size_str}")
-
-                return lines
-
-            lines = [f"📂 {target_path}", ""]
-            lines.extend(format_tree(target_path, 0, depth))
-
-            return ToolResult.ok(
-                output="\n".join(lines),
-                path=str(target_path),
-                entries_found=len(list(target_path.iterdir())),
-            )
-
-        except Exception as e:
-            return ToolResult.error(f"Error viewing directory: {e}")
-
-    def _format_size(self, size: int) -> str:
-        """Format file size in human readable format"""
-        for unit in ["B", "KB", "MB", "GB"]:
-            if size < 1024:
-                return f"{size:.1f}{unit}"
-            size /= 1024
-        return f"{size:.1f}TB"
+                    lines.append(f"{indent}{entry.name}  {entry.stat().st_size:,} bytes")
+                except OSError:  # a link to nothing
+                    lines.append(f"{indent}{entry.name}")
+        return lines
