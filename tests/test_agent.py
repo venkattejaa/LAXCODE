@@ -110,6 +110,14 @@ async def test_a_no_stops_every_change_and_the_steps_after_it(make, work, change
     assert "hunter2" not in str(script.sent)
 
 
+async def test_the_screen_tells_a_no_from_a_failure(make, work):
+    agent, _, out = make(
+        calls(("read", {"file_path": "none.txt"}), NEW_FILE), "done", ask=lambda *a: False
+    )
+    await agent.process_message("go")
+    assert "failed  read none.txt" in out.getvalue() and "not run  edit made.txt" in out.getvalue()
+
+
 async def test_reading_and_searching_do_not_ask(make, work):
     (work / "a.py").write_text("import os\n")
     looking = calls(

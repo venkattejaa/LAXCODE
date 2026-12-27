@@ -346,9 +346,12 @@ class LaxcodeAgent:
         args = call.arguments or {}
         path = args.get("file_path") or args.get("test_path") or args.get("path")
         about = args.get("command") or args.get("pattern") or (path and short_path(str(path))) or ""
-        line = Text(
-            "ok  " if result.success else "no  ", style="green" if result.success else "red"
-        )
+        if result.success:
+            line = Text("ok  ", style="green")
+        elif result.data.get("refused"):
+            line = Text("not run  ", style="yellow")
+        else:
+            line = Text("failed  ", style="red")
         line.append(
             f"{call.name} {visible(shorten(str(about), 120))}".replace("\n", " "), style="dim"
         )
