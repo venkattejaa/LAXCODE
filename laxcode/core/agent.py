@@ -36,6 +36,8 @@ want instead. Never try to reach the same result another way.
 
 MAX_STEPS = 25
 MAX_RESULT = 20_000  # characters of one tool result that the model gets to see
+FULL = "model_context_window_exceeded"  # Claude's word for a conversation that has no room left
+CUT_OFF = ("length", "max_tokens", FULL)
 SAID_NO = "The user said no. Do not try again or work around it. Ask what they want instead."
 NO_TERMINAL = "Refused: there is no terminal to ask the user on. They can allow it with --yes."
 
@@ -140,6 +142,7 @@ class LaxcodeAgent:
     async def process_message(self, text: str) -> str:
         """Work on one request until the model is done. Raises ProviderError."""
         self.session.add(Message("user", text))
+        cut_before = False
         try:
             for _ in range(MAX_STEPS):
                 with self.console.status("Thinking..."):
@@ -150,6 +153,19 @@ class LaxcodeAgent:
                     return self._final_text(response)
                 if response.content.strip():
                     self.render_response(response.content)
+                cut = response.finish_reason in CUT_OFF
+                if cut:  # the last step may be half a step, such as a file without its end
+                    for call in response.tool_calls:
+                        self._answer_tool(
+                            call,
+                            "Not run, because your answer reached the length limit and was cut off. "
+                            "Do it again in smaller steps.",
+                        )
+                    if cut_before or response.finish_reason == FULL:
+                        return self._final_text(response)
+                    cut_before = True
+                    continue
+                cut_before = False
                 refused = False
                 for call in response.tool_calls:
                     if refused:
@@ -179,10 +195,11 @@ class LaxcodeAgent:
     @staticmethod
     def _final_text(r: Response) -> str:
         text = r.content.strip()
-        if r.finish_reason in ("length", "max_tokens"):
-            return (
-                f"{text}\n\n(Cut short: the answer reached the max_tokens limit in your settings.)"
-            )
+        if r.finish_reason == FULL:
+            return f"{text}\n\n(Cut short: this conversation is full. Start a new one with /new.)".strip()
+        if r.finish_reason in CUT_OFF:
+            note = "(Cut short: the answer reached the max_tokens limit in your settings.)"
+            return f"{text}\n\n{note}".strip()
         return text or f"(The model gave no answer. Reason: {r.finish_reason or 'none given'})"
 
     # The screen

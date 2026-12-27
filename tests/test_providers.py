@@ -12,6 +12,15 @@ from laxcode.tools import get_registry
 KEY = "made-up-key-123"
 
 
+class Ollama(dict):
+    """What Ollama says about the models it is running"""
+
+    def __init__(self, **rooms):
+        super().__init__(
+            models=[{"name": n + ":latest", "context_length": r} for n, r in rooms.items()]
+        )
+
+
 @pytest.fixture
 async def connect():
     """connect(name, *answers) -> provider, requests. An answer is a dict, or (status, text)."""
@@ -22,6 +31,8 @@ async def connect():
 
         async def handle(request):
             body = json.loads(await request.text() or "null")
+            if request.path == "/api/ps" and not isinstance(queue[0] if queue else None, Ollama):
+                return web.Response(status=404)  # not Ollama
             seen.append((request.method, request.path, dict(request.headers), body))
             answer = queue.pop(0)
             if isinstance(answer, tuple):
@@ -107,13 +118,52 @@ async def test_a_busy_server_is_tried_again(connect):
 
 
 @pytest.mark.parametrize(
-    "status, words", [(401, "API key"), (410, "laxcode models"), (400, "the reason")]
+    "status, words", [(401, "API key"), (410, "laxcode setup"), (400, "the reason")]
 )
 async def test_errors_say_what_to_do_and_never_show_the_key(connect, status, words):
     provider, _ = await connect("nvidia", (status, f"the reason {KEY}"))
     with pytest.raises(ProviderError, match=words) as e:
         await provider.chat(HISTORY)
     assert KEY not in str(e.value)
+
+
+@pytest.mark.parametrize(
+    "name, status, text",
+    [
+        ("anthropic", 400, "prompt is too long: 1000001 tokens > 1000000 maximum"),
+        ("anthropic", 413, "Request exceeds the maximum size"),
+        ("openai", 400, '{"error": {"code": "context_length_exceeded"}}'),
+        ("nvidia", 400, "This model's maximum context length is 8192 tokens."),
+        ("local", 400, '{"error": {"type": "exceed_context_size_error", "n_ctx": 4096}}'),
+        ("local", 500, "the request exceeds the available context size"),
+    ],
+)
+async def test_a_conversation_that_is_too_long_is_explained(connect, name, status, text):
+    provider, seen = await connect(name, (status, text))
+    with pytest.raises(ProviderError, match="too long for some/model.*/new"):
+        await provider.chat(HISTORY)
+    assert len(seen) == 1
+
+
+async def test_errors_leave_out_the_account_number(connect):
+    text = "Function 'f1': Not found for account 'made-up-account'" + " " * 400
+    provider, _ = await connect("nvidia", (404, text))
+    with pytest.raises(ProviderError, match="Not found") as e:
+        await provider.chat(HISTORY)
+    assert "made-up-account" not in str(e.value)
+
+
+async def test_a_model_that_ollama_gives_too_little_room_is_refused(connect):
+    hi = answer(content="hi")
+    provider, seen = await connect(
+        "local", hi, Ollama(m=4096), hi, Ollama(other=4096, m=16384), hi, model="m"
+    )
+    with pytest.raises(ProviderError, match="only 4,096 tokens"):
+        await provider.chat(HISTORY)
+    for _ in range(2):  # the user has raised it. Once it is fine, it is not asked again
+        assert (await provider.chat(HISTORY)).content == "hi"
+    chat = "/v1/chat/completions"
+    assert [path for _, path, _, _ in seen] == [chat, "/api/ps", chat, "/api/ps", chat]
 
 
 async def test_a_server_that_is_off_is_explained():

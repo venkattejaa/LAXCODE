@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.1 (2026-12-27)
+
+- When a conversation is too long for the model, LAXCODE says so and what to do. Before, you got the provider's raw error on every message.
+- A step from an answer that was cut off is no longer run. It could have been incomplete, such as a file without its end.
+- Ollama gives most models only 4,096 tokens and quietly forgets the rest. LAXCODE now notices and tells you how to raise it.
+- If a provider lists a model but can't run it, the error says so, and no longer shows your account number.
+- `laxcode models` leaves out one more model that can't chat.
+
 ## 1.3.0 (2026-12-27)
 
 Every NVIDIA model that 1.2.0 offered has been retired, so 1.2.0 no longer works. This version does, and most of the code is new.

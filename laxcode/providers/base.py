@@ -12,6 +12,7 @@ from typing import Any
 import aiohttp
 
 # Models in a provider's list that cannot hold a conversation.
+TOO_LONG = re.compile(r"prompt is too long|context[ _](length|size|window)|maximum context", re.I)
 NOT_CHAT = re.compile(
     r"embed|rerank|retriev|guard|safety|reward|parse|whisper|tts|translate|clip|gliner|detector"
     r"|calibration|deci[ds]|moderation|dall-e|image|audio|realtime|transcribe|sora|starcoder",
@@ -133,6 +134,8 @@ class Provider(abc.ABC):
     def _explain(self, status: int, text: str) -> str:
         if self.config.api_key:
             text = text.replace(self.config.api_key, "[key]")
+        # People paste errors into public bug reports, so the account number stays out.
+        text = re.sub(r" for account '[^']*'", "", text)
         detail = " ".join(text.split())[:300]
         if status in (401, 403):
             return (
@@ -140,8 +143,15 @@ class Provider(abc.ABC):
             )
         if status in (404, 410):
             return (
-                f"{self.label} does not offer {self.config.model}. Run 'laxcode models' to see what "
-                f"it has, then 'laxcode setup' to choose one. ({status}: {detail})"
+                f"{self.label} can't run {self.config.model} for you. Its list can also show models "
+                "that are not ready to use, so choose another one with 'laxcode setup', which tries "
+                f"it out. ({status}: {detail})"
+            )
+        if status == 413 or (status != 429 and TOO_LONG.search(text)):
+            return (
+                f"This conversation is too long for {self.config.model}. Start a new one with /new. "
+                "If a new one is too long as well, choose a model with more room, or lower "
+                f"max_tokens in the settings file, which /config shows. ({status}: {detail})"
             )
         if status == 0:
             return f"The connection to {self.label} kept dropping ({detail})."

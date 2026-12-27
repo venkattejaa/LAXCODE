@@ -27,6 +27,8 @@ class Script:
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
+        if isinstance(reply, Response):
+            return reply
         return Response(reply) if isinstance(reply, str) else Response("", tool_calls=reply)
 
 
@@ -51,6 +53,34 @@ def make(work, tmp_path):
 
 
 NEW_FILE = ("edit", {"file_path": "made.txt", "old_string": "", "new_string": "x"})
+
+
+def cut_off(reason):
+    return Response("", tool_calls=calls(NEW_FILE), finish_reason=reason)
+
+
+@pytest.mark.parametrize("reason", ["length", "max_tokens"])
+async def test_a_step_that_was_cut_off_is_never_run(make, work, reason):
+    agent, script, _ = make(cut_off(reason), calls(NEW_FILE), "done", always_yes=True)
+    assert await agent.process_message("go") == "done"
+    first, second = [text for role, text in script.sent[2] if role == "tool"]
+    assert "Not run" in first and "Not run" not in second
+
+
+async def test_cut_off_again_and_again_ends_the_task(make, work):
+    agent, script, _ = make(*[cut_off("length")] * 3, always_yes=True)
+    assert "max_tokens" in await agent.process_message("go")
+    assert len(script.sent) == 2 and not (work / "made.txt").exists()
+    assert not agent.session.unanswered()
+
+
+async def test_a_full_conversation_ends_the_task(make, work):
+    agent, script, _ = make(cut_off("model_context_window_exceeded"), always_yes=True)
+    assert "/new" in await agent.process_message("go")
+    assert len(script.sent) == 1 and not (work / "made.txt").exists()
+    assert "user" not in agent.session.messages[-1].content
+
+
 CHANGES = [
     ("bash", {"command": "echo x > made.txt"}),
     NEW_FILE,

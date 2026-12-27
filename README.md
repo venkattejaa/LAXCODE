@@ -95,7 +95,8 @@ come first.
 |---|---|
 | `laxcode` is not recognized | Run it as `python -m laxcode` |
 | No API key | Run `laxcode setup` |
-| The provider does not offer the model | Providers retire models. Run `laxcode models`, then `laxcode setup` |
+| The provider can't run the model | Providers retire models, and some lists show models that are not ready. Run `laxcode setup` again and choose another |
+| This conversation is too long | Start a new one with `/new` |
 | Could not connect to the local model server | Start Ollama or LM Studio, and check the address in `laxcode setup` |
 
 Anything else: [open an issue](https://github.com/venkattejaa/LAXCODE/issues).

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import uuid
 from typing import Any
+
+import aiohttp
 
 from .base import Message, Provider, ProviderError, Response, ToolCall
 
@@ -112,3 +115,33 @@ class LocalProvider(CompatibleProvider):
 
     label = "The local model server"
     default_base_url = "http://127.0.0.1:11434/v1"  # Ollama
+    needs = 8000  # tokens
+    checked = False
+
+    async def chat(self, messages: list[Message], tools: list[dict] | None = None) -> Response:
+        response = await super().chat(messages, tools)
+        if not self.checked:  # now the model is loaded, so its room is known
+            room = await self._room()
+            if room is not None and room < self.needs:
+                raise ProviderError(
+                    f"Ollama gives {self.config.model} only {room:,} tokens and forgets the start of "
+                    "anything longer, which is too little to work on code. Raise the context length "
+                    "in Ollama's settings to 16,000 or more, then send your message again."
+                )
+            self.checked = True
+        return response
+
+    async def _room(self) -> int | None:
+        """How many tokens Ollama gives the model, or None if this is another app"""
+        names = (self.config.model, f"{self.config.model}:latest")
+        try:
+            async with self.session.get(
+                self.base_url.removesuffix("/v1") + "/api/ps",
+                timeout=aiohttp.ClientTimeout(total=5),
+            ) as r:
+                running = (await r.json(content_type=None))["models"]
+            return next((int(m["context_length"]) for m in running if m["name"] in names), None)
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            return None
+        except (ValueError, LookupError, TypeError, AttributeError):  # not Ollama
+            return None
