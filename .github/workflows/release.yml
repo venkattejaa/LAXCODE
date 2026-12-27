@@ -29,4 +29,5 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           awk -v title="## $version" 'index($0, title) == 1 {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
           test -s notes.md
+          printf '\n**Install or update:** `pip install --upgrade git+https://github.com/%s.git`. New here? Run `laxcode setup` next.\n' "$GITHUB_REPOSITORY" >> notes.md
           gh release create "$GITHUB_REF_NAME" dist/* --title "LAXCODE $version" --notes-file notes.md
