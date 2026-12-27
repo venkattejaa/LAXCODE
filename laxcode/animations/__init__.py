@@ -1,12 +1,12 @@
 """Laxmana AI Animation System for CLI"""
 
-from .core import LaxmanaAnimator, AnimationMode
-from .effects import ParticleSystem, EnergySparks, WaveformEffect
+from .core import AnimationMode, LaxmanaAnimator
+from .effects import EnergySparks, ParticleSystem, WaveformEffect
 
 __all__ = [
     "LaxmanaAnimator",
     "AnimationMode",
     "ParticleSystem",
-    "EnergySparks", 
+    "EnergySparks",
     "WaveformEffect",
 ]

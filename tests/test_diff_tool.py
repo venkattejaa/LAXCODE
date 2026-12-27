@@ -1,9 +1,8 @@
 """Tests for diff-based editing tools"""
 
 import pytest
-import asyncio
-from pathlib import Path
-from laxcode.tools.diff_tool import FileDiffTool, TestRunnerTool, CodeLinterTool
+
+from laxcode.tools.diff_tool import CodeLinterTool, FileDiffTool, TestRunnerTool
 
 
 class TestFileDiffTool:
@@ -30,16 +29,16 @@ def goodbye():
         """Test applying a simple unified diff"""
         # Change to temp directory
         monkeypatch.chdir(tmp_path)
-        
+
         # Create file
         test_file = tmp_path / "test.py"
         test_file.write_text("""line1
 line2
 line3
 """)
-        
+
         tool = FileDiffTool()
-        
+
         diff = """--- a/test.py
 +++ b/test.py
 @@ -1,3 +1,3 @@
@@ -48,12 +47,9 @@ line3
 +line2
  line3
 """
-        
-        result = await tool.execute(
-            file_path=str(test_file),
-            diff=diff
-        )
-        
+
+        result = await tool.execute(file_path=str(test_file), diff=diff)
+
         # Should fail because old line doesn't match
         assert not result.success
 
@@ -77,17 +73,17 @@ class TestTestRunnerTool:
     async def test_run_tests_no_pytest(self, tmp_path, monkeypatch):
         """Test behavior when pytest is not found"""
         monkeypatch.chdir(tmp_path)
-        
+
         tool = TestRunnerTool()
-        
+
         # Create a simple test file
         test_file = tmp_path / "test_dummy.py"
         test_file.write_text("def test_dummy(): pass\n")
-        
+
         result = await tool.execute(test_path=str(test_file))
-        
+
         # May succeed or fail depending on pytest availability
-        assert hasattr(result, 'success')
+        assert hasattr(result, "success")
         assert result.output is not None
 
 
@@ -98,7 +94,7 @@ class TestCodeLinterTool:
     async def test_lint_code(self, tmp_path, monkeypatch):
         """Test linting Python code"""
         monkeypatch.chdir(tmp_path)
-        
+
         # Create file with style issues
         test_file = tmp_path / "test_lint.py"
         test_file.write_text("""import os
@@ -108,12 +104,12 @@ def bad_function( ):
     x=1+2
     return x
 """)
-        
+
         tool = CodeLinterTool()
         result = await tool.execute(file_path=str(test_file))
-        
+
         # Tool should execute
-        assert hasattr(result, 'success')
+        assert hasattr(result, "success")
 
 
 # Run tests with pytest

@@ -4,26 +4,27 @@ from __future__ import annotations
 
 import abc
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Type
+from typing import Any
 
 
 @dataclass
 class ToolResult:
     """Result of a tool execution"""
+
     success: bool
     output: str = ""
-    error: Optional[str] = None
-    data: Dict[str, Any] = field(default_factory=dict)
-    
+    error: str | None = None
+    data: dict[str, Any] = field(default_factory=dict)
+
     @classmethod
-    def ok(cls, output: str = "", **data) -> "ToolResult":
+    def ok(cls, output: str = "", **data) -> ToolResult:
         return cls(success=True, output=output, data=data)
-    
+
     @classmethod
-    def error(cls, message: str, **data) -> "ToolResult":
+    def error(cls, message: str, **data) -> ToolResult:
         return cls(success=False, error=message, data=data)
-    
-    def to_dict(self) -> Dict[str, Any]:
+
+    def to_dict(self) -> dict[str, Any]:
         return {
             "success": self.success,
             "output": self.output,
@@ -35,14 +36,15 @@ class ToolResult:
 @dataclass
 class ToolParameter:
     """Parameter definition for a tool"""
+
     name: str
     type: str
     description: str
     required: bool = True
-    enum: Optional[List[str]] = None
+    enum: list[str] | None = None
     default: Any = None
-    
-    def to_dict(self) -> Dict[str, Any]:
+
+    def to_dict(self) -> dict[str, Any]:
         result = {
             "type": self.type,
             "description": self.description,
@@ -56,30 +58,30 @@ class ToolParameter:
 
 class Tool(abc.ABC):
     """Base class for tools"""
-    
+
     name: str = ""
     description: str = ""
-    parameters: List[ToolParameter] = []
+    parameters: list[ToolParameter] = []
     dangerous: bool = False
-    
+
     def __init__(self):
         pass
-    
+
     @abc.abstractmethod
     async def execute(self, **kwargs) -> ToolResult:
         """Execute the tool with given parameters"""
         pass
-    
-    def get_schema(self) -> Dict[str, Any]:
+
+    def get_schema(self) -> dict[str, Any]:
         """Get OpenAI-compatible tool schema"""
         properties = {}
         required = []
-        
+
         for param in self.parameters:
             properties[param.name] = param.to_dict()
             if param.required:
                 required.append(param.name)
-        
+
         return {
             "type": "function",
             "function": {
@@ -89,47 +91,47 @@ class Tool(abc.ABC):
                     "type": "object",
                     "properties": properties,
                     "required": required,
-                }
-            }
+                },
+            },
         }
-    
-    def validate_params(self, params: Dict[str, Any]) -> Optional[str]:
+
+    def validate_params(self, params: dict[str, Any]) -> str | None:
         """Validate parameters"""
         for param in self.parameters:
             if param.required and param.name not in params:
                 return f"Missing required parameter: {param.name}"
-            
+
             if param.name in params and param.enum is not None:
                 if params[param.name] not in param.enum:
                     return f"Invalid value for {param.name}: must be one of {param.enum}"
-        
+
         return None
 
 
 class ToolRegistry:
     """Registry of all tools"""
-    
+
     def __init__(self):
-        self._tools: Dict[str, Tool] = {}
-    
-    def register(self, tool_class: Type[Tool]) -> None:
+        self._tools: dict[str, Tool] = {}
+
+    def register(self, tool_class: type[Tool]) -> None:
         """Register a tool class"""
         instance = tool_class()
         self._tools[instance.name] = instance
-    
-    def get(self, name: str) -> Optional[Tool]:
+
+    def get(self, name: str) -> Tool | None:
         """Get a tool by name"""
         return self._tools.get(name)
-    
-    def get_all_schemas(self) -> List[Dict[str, Any]]:
+
+    def get_all_schemas(self) -> list[dict[str, Any]]:
         """Get schemas for all tools"""
         return [tool.get_schema() for tool in self._tools.values()]
-    
-    def get_all_tools(self) -> List[Tool]:
+
+    def get_all_tools(self) -> list[Tool]:
         """Get all registered tools"""
         return list(self._tools.values())
-    
-    def list_tools(self) -> List[str]:
+
+    def list_tools(self) -> list[str]:
         """List all tool names"""
         return list(self._tools.keys())
 
@@ -138,7 +140,7 @@ class ToolRegistry:
 _registry = ToolRegistry()
 
 
-def register_tool(tool_class: Type[Tool]) -> Type[Tool]:
+def register_tool(tool_class: type[Tool]) -> type[Tool]:
     """Decorator to register a tool"""
     _registry.register(tool_class)
     return tool_class

@@ -1,15 +1,11 @@
 """Unit tests for LAXCODE tools"""
 
-import asyncio
-import os
-from pathlib import Path
-
 import pytest
 
 from laxcode.tools.base import ToolRegistry, get_registry
-from laxcode.tools.file_tools import FileReadTool, FileEditTool, GlobTool
-from laxcode.tools.shell_tools import BashTool, ViewTool
+from laxcode.tools.file_tools import FileEditTool, FileReadTool, GlobTool
 from laxcode.tools.search_tools import GrepTool
+from laxcode.tools.shell_tools import BashTool, ViewTool
 
 
 class TestFileReadTool:
@@ -27,9 +23,9 @@ class TestFileReadTool:
         result = await tool.execute(file_path=str(test_file), offset=1, limit=10)
 
         assert result.success
-        assert result.data['total_lines'] >= 3
-        assert 'line1' in result.output
-        assert 'line2' in result.output
+        assert result.data["total_lines"] >= 3
+        assert "line1" in result.output
+        assert "line2" in result.output
 
     @pytest.mark.asyncio
     async def test_read_nonexistent_file(self, tmp_path, monkeypatch):
@@ -53,7 +49,7 @@ class TestFileReadTool:
         result = await tool.execute(file_path=str(test_file), offset=10, limit=5)
 
         assert result.success
-        assert result.data['start_line'] == 10
+        assert result.data["start_line"] == 10
 
 
 class TestFileEditTool:
@@ -70,7 +66,7 @@ class TestFileEditTool:
         result = await tool.execute(
             file_path=str(test_file),
             old_string="def old_func():\n    pass",
-            new_string="def new_func():\n    return True"
+            new_string="def new_func():\n    return True",
         )
 
         assert result.success
@@ -89,9 +85,7 @@ class TestFileEditTool:
 
         tool = FileEditTool()
         result = await tool.execute(
-            file_path=str(test_file),
-            old_string="hello",
-            new_string="goodbye"
+            file_path=str(test_file), old_string="hello", new_string="goodbye"
         )
 
         assert not result.success
@@ -108,7 +102,7 @@ class TestGlobTool:
         result = await tool.execute(pattern="*.md")
 
         assert result.success
-        assert result.data['matches_found'] > 0
+        assert result.data["matches_found"] > 0
 
     @pytest.mark.asyncio
     async def test_glob_specific_path(self):
@@ -117,7 +111,7 @@ class TestGlobTool:
         result = await tool.execute(pattern="*.py", path="laxcode")
 
         assert result.success
-        assert result.data['matches_found'] > 0
+        assert result.data["matches_found"] > 0
 
 
 class TestBashTool:
@@ -145,13 +139,10 @@ class TestBashTool:
     async def test_command_with_description(self):
         """Test command with description"""
         tool = BashTool()
-        result = await tool.execute(
-            command="echo test",
-            description="Testing echo"
-        )
+        result = await tool.execute(command="echo test", description="Testing echo")
 
         assert result.success
-        assert result.data['description'] == "Testing echo"
+        assert result.data["description"] == "Testing echo"
 
 
 class TestGrepTool:
@@ -161,26 +152,19 @@ class TestGrepTool:
     async def test_grep_pattern(self):
         """Test basic grep"""
         tool = GrepTool()
-        result = await tool.execute(
-            pattern="class.*Tool",
-            path="laxcode/tools"
-        )
+        result = await tool.execute(pattern="class.*Tool", path="laxcode/tools")
 
         assert result.success
-        assert result.data['matches_found'] > 0
+        assert result.data["matches_found"] > 0
 
     @pytest.mark.asyncio
     async def test_grep_with_include(self):
         """Test grep with file filter"""
         tool = GrepTool()
-        result = await tool.execute(
-            pattern="def ",
-            path="laxcode/tools",
-            include="*.py"
-        )
+        result = await tool.execute(pattern="def ", path="laxcode/tools", include="*.py")
 
         assert result.success
-        assert result.data['matches_found'] > 0
+        assert result.data["matches_found"] > 0
 
 
 class TestViewTool:
@@ -193,7 +177,7 @@ class TestViewTool:
         result = await tool.execute(path="laxcode", depth=1)
 
         assert result.success
-        assert result.data['entries_found'] > 0
+        assert result.data["entries_found"] > 0
 
     @pytest.mark.asyncio
     async def test_view_current_directory(self):

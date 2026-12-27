@@ -16,13 +16,14 @@ Supports free models from NVIDIA NIM:
 
 from __future__ import annotations
 
-import json
 import asyncio
-from typing import Any, AsyncIterator, Dict, List, Optional
+import json
+from collections.abc import AsyncIterator
+from typing import Any
 
 import aiohttp
 
-from .base import Provider, Message, Response, ToolCall, ProviderConfig
+from .base import Message, Provider, ProviderConfig, Response, ToolCall
 
 
 class NvidiaNIMProvider(Provider):
@@ -53,13 +54,13 @@ class NvidiaNIMProvider(Provider):
         super().__init__(config)
         if not config.base_url:
             config.base_url = self.DEFAULT_BASE_URL
-        self.session: Optional[aiohttp.ClientSession] = None
+        self.session: aiohttp.ClientSession | None = None
 
     @property
     def name(self) -> str:
         return "NVIDIA NIM"
 
-    def _get_headers(self) -> Dict[str, str]:
+    def _get_headers(self) -> dict[str, str]:
         return {
             "Authorization": f"Bearer {self.config.api_key}",
             "Content-Type": "application/json",
@@ -73,12 +74,12 @@ class NvidiaNIMProvider(Provider):
             )
         return self.session
 
-    async def chat(self, messages: List[Message], tools: Optional[List[Dict]] = None) -> Response:
+    async def chat(self, messages: list[Message], tools: list[dict] | None = None) -> Response:
         """Send chat request and get complete response"""
         session = await self._ensure_session()
-        
+
         model = self.config.model or self.AVAILABLE_MODELS["llama-3.1-8b"]
-        
+
         payload = {
             "model": model,
             "messages": self.prepare_messages(messages),
@@ -87,32 +88,34 @@ class NvidiaNIMProvider(Provider):
             "top_p": self.config.top_p,
             "stream": False,
         }
-        
+
         if tools:
             payload["tools"] = tools
-        
+
         try:
             async with session.post(
                 f"{self.config.base_url}/chat/completions",
                 headers=self._get_headers(),
-                json=payload
+                json=payload,
             ) as response:
                 response.raise_for_status()
                 data = await response.json()
-                
+
                 choice = data["choices"][0]
                 message = choice["message"]
-                
+
                 tool_calls = []
                 if "tool_calls" in message:
                     for tc in message["tool_calls"]:
                         if tc["type"] == "function":
-                            tool_calls.append(ToolCall(
-                                id=tc["id"],
-                                name=tc["function"]["name"],
-                                arguments=json.loads(tc["function"]["arguments"])
-                            ))
-                
+                            tool_calls.append(
+                                ToolCall(
+                                    id=tc["id"],
+                                    name=tc["function"]["name"],
+                                    arguments=json.loads(tc["function"]["arguments"]),
+                                )
+                            )
+
                 return Response(
                     content=message.get("content", ""),
                     tool_calls=tool_calls,
@@ -120,20 +123,22 @@ class NvidiaNIMProvider(Provider):
                     output_tokens=data.get("usage", {}).get("completion_tokens", 0),
                     model=model,
                     finish_reason=choice.get("finish_reason"),
-                    raw_response=data
+                    raw_response=data,
                 )
-                
+
         except aiohttp.ClientError as e:
             raise RuntimeError(f"NVIDIA NIM API error: {e}") from e
         except json.JSONDecodeError as e:
             raise RuntimeError(f"Failed to parse NVIDIA NIM response: {e}") from e
 
-    async def chat_stream(self, messages: List[Message], tools: Optional[List[Dict]] = None) -> AsyncIterator[str]:
+    async def chat_stream(
+        self, messages: list[Message], tools: list[dict] | None = None
+    ) -> AsyncIterator[str]:
         """Stream chat response"""
         session = await self._ensure_session()
-        
+
         model = self.config.model or self.AVAILABLE_MODELS["llama-3.1-8b"]
-        
+
         payload = {
             "model": model,
             "messages": self.prepare_messages(messages),
@@ -142,30 +147,30 @@ class NvidiaNIMProvider(Provider):
             "top_p": self.config.top_p,
             "stream": True,
         }
-        
+
         if tools:
             payload["tools"] = tools
-        
+
         try:
             async with session.post(
                 f"{self.config.base_url}/chat/completions",
                 headers=self._get_headers(),
-                json=payload
+                json=payload,
             ) as response:
                 response.raise_for_status()
-                
+
                 async for line in response.content:
-                    line = line.decode('utf-8').strip()
-                    
-                    if not line or line.startswith(':'):
+                    line = line.decode("utf-8").strip()
+
+                    if not line or line.startswith(":"):
                         continue
-                    
-                    if line.startswith('data: '):
+
+                    if line.startswith("data: "):
                         data = line[6:]
-                        
-                        if data == '[DONE]':
+
+                        if data == "[DONE]":
                             break
-                        
+
                         try:
                             chunk = json.loads(data)
                             if "choices" in chunk and chunk["choices"]:
@@ -174,11 +179,11 @@ class NvidiaNIMProvider(Provider):
                                     yield delta["content"]
                         except json.JSONDecodeError:
                             continue
-                            
+
         except aiohttp.ClientError as e:
             raise RuntimeError(f"NVIDIA NIM streaming error: {e}") from e
 
-    def get_available_models(self) -> List[str]:
+    def get_available_models(self) -> list[str]:
         """Get list of available models"""
         return list(self.AVAILABLE_MODELS.keys())
 
@@ -200,7 +205,7 @@ class NvidiaNIMProvider(Provider):
 
 class NvidiaNIMModelInfo:
     """Model information for NVIDIA NIM"""
-    
+
     MODELS = {
         "meta/llama-3.1-8b-instruct": {
             "description": "Llama 3.1 8B - Fast and efficient for most tasks",
@@ -238,15 +243,18 @@ class NvidiaNIMModelInfo:
             "recommended_for": ["lightweight tasks", "chat"],
         },
     }
-    
+
     @classmethod
-    def get_info(cls, model: str) -> Dict[str, Any]:
-        return cls.MODELS.get(model, {
-            "description": "Unknown model",
-            "context_length": 4096,
-            "recommended_for": ["general"],
-        })
-    
+    def get_info(cls, model: str) -> dict[str, Any]:
+        return cls.MODELS.get(
+            model,
+            {
+                "description": "Unknown model",
+                "context_length": 4096,
+                "recommended_for": ["general"],
+            },
+        )
+
     @classmethod
     def print_model_table(cls) -> str:
         """Print model information as formatted text"""
@@ -254,7 +262,7 @@ class NvidiaNIMModelInfo:
             "[bold cyan]Available NVIDIA NIM Models[/bold cyan]",
             "",
         ]
-        
+
         for alias, full_name in NvidiaNIMProvider.AVAILABLE_MODELS.items():
             info = cls.get_info(full_name)
             lines.append(f"[bold green]{alias}[/bold green]")
@@ -262,5 +270,5 @@ class NvidiaNIMModelInfo:
             lines.append(f"  {info['description']}")
             lines.append(f"  Context: {info['context_length']:,} tokens")
             lines.append("")
-        
+
         return "\n".join(lines)
