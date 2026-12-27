@@ -201,7 +201,8 @@ class LaxcodeAgent:
             with self.live:
                 tools = self.tools.get_all_schemas()
                 return await self.provider.chat(self.session.messages, tools, show)
-        except asyncio.CancelledError:  # Ctrl+C. What the user has read stays, also for the model.
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            # Ctrl+C, while waiting or while busy. What the user has read stays, also for the model.
             if seen.strip():
                 self.render_response(seen)
                 self.session.add(Message("assistant", seen + "\n\n(Stopped by the user.)"))

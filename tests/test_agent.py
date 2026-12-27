@@ -300,13 +300,14 @@ async def test_a_file_gets_no_half_answers(make):
     assert out.getvalue() == ""
 
 
-async def test_ctrl_c_keeps_what_was_already_written(make):
+@pytest.mark.parametrize("how", [asyncio.CancelledError, KeyboardInterrupt])
+async def test_ctrl_c_keeps_what_was_already_written(make, how):
     async def stopped(show):
         show("First \x1b[2Jthing.")
-        raise asyncio.CancelledError
+        raise how
 
     agent, script, out = make(stopped, "ok")
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(how):
         await agent.process_message("go")
     assert "First <0x1b>[2Jthing." in out.getvalue()
     await agent.process_message("go on")

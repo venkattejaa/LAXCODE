@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Ctrl+C also keeps the text when it comes at the very moment LAXCODE is working on a new piece of the answer.
+
 ## 1.4.0 (2026-12-27)
 
 - You see the answer while it is written, with NVIDIA, OpenAI and local models. Claude's answers still come in one piece.
