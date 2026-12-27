@@ -12,7 +12,7 @@ from typing import Any
 
 import aiohttp
 
-from .base import Message, Provider, ProviderError, Response, Show, ToolCall
+from .base import FULL, Message, Provider, ProviderError, Response, Show, ToolCall
 
 SHOW_EVERY = 0.1  # seconds
 # Some models put their private thinking in front of the answer.
@@ -212,6 +212,7 @@ class LocalProvider(CompatibleProvider):
     needs = 8000  # tokens
     checked = False
     room: int | None = None  # tokens, or None if the app doesn't say
+    left: int | None = None  # tokens for the next answer
     counted: tuple[list[Message], int] = ([], 0)  # the last request and its real size
     more: dict[str, Any] = {}  # settings for one request
 
@@ -239,27 +240,33 @@ class LocalProvider(CompatibleProvider):
         return response
 
     def _limits(self) -> dict[str, Any]:
-        return {**super()._limits(), **self.more}
+        limits = {**super()._limits(), **self.more}
+        if self.left is not None:  # a longer answer would push out the start of the conversation
+            limits["max_tokens"] = min(self.config.max_tokens, self.left)
+        return limits
 
     async def _answer(
         self, messages: list[Message], tools: list[dict] | None, show: Show | None
     ) -> Response:
         """Some models think first, and can use up their whole room before they say a word. Then ask
         once more without that."""
-        response = await super().chat(messages, tools, show)
-        if response.finish_reason != "length" or response.content.strip() or response.tool_calls:
-            return response
-        self.more = {"reasoning_effort": "none"}  # Ollama knows this. Most other servers ignore it
-        try:
-            return await super().chat(messages, tools, show)
-        except ProviderError:  # this server doesn't take it
-            return response
-        finally:
-            self.more = {}
+        r = await super().chat(messages, tools, show)
+        if r.finish_reason == "length" and not r.content.strip() and not r.tool_calls:
+            self.more = {"reasoning_effort": "none"}  # Ollama knows this. Most others ignore it
+            try:
+                r = await super().chat(messages, tools, show)
+            except ProviderError:  # this server doesn't take it
+                pass
+            finally:
+                self.more = {}
+        if r.finish_reason == "length" and self.left and self.left < self.config.max_tokens:
+            r.finish_reason = FULL
+        return r
 
     def _too_long(self, messages: list[Message], tools: list[dict] | None) -> ProviderError | None:
         """Ollama doesn't say when a conversation is too long. It leaves out the oldest messages, such
         as what the user asked for, and answers as if nothing had happened."""
+        self.left = None
         if self.room is None:
             return None
         old, size = self.counted
@@ -267,8 +274,8 @@ class LocalProvider(CompatibleProvider):
             size += guess(self._messages(messages[len(old) :]))
         else:  # another conversation
             size = guess([self._messages(messages), tools or []])
-        for_the_answer = min(self.config.max_tokens, self.room // 4)
-        if size + for_the_answer <= self.room:
+        self.left = self.room - size
+        if self.left >= min(self.config.max_tokens, self.room // 4):
             return None
         error = ProviderError(
             f"This conversation is too long for {self.config.model}. It takes about {size:,} tokens, and "

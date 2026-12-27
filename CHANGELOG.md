@@ -2,7 +2,7 @@
 
 ## 1.5.1 (2026-12-27)
 
-- With Ollama, a long conversation no longer loses its start without a word. When there is no room left, Ollama leaves out the oldest messages, such as what you asked for, and answers as if nothing had happened. LAXCODE now counts along, stops before that and points you to `/compact`.
+- With Ollama, a long conversation no longer loses its start without a word. When there is no room left, Ollama leaves out the oldest messages, such as what you asked for, and answers as if nothing had happened. LAXCODE now counts along, keeps room for the answer, stops before that happens and points you to `/compact`.
 - A local model that thinks first can use up all its room before it says a word. LAXCODE now asks it once more without thinking.
 - `/compact` tries a shorter record when a local model has no room for the first one, for example because it is full of numbers.
 

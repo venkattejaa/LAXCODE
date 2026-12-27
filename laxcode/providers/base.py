@@ -12,8 +12,9 @@ from typing import Any
 
 import aiohttp
 
-# Models in a provider's list that cannot hold a conversation.
+FULL = "model_context_window_exceeded"  # Claude's word for a conversation that has no room left
 TOO_LONG = re.compile(r"prompt is too long|context[ _](length|size|window)|maximum context", re.I)
+# Models in a provider's list that cannot hold a conversation.
 NOT_CHAT = re.compile(
     r"embed|rerank|retriev|guard|safety|reward|parse|whisper|tts|translate|clip|gliner|detector"
     r"|calibration|deci[ds]|moderation|dall-e|image|audio|realtime|transcribe|sora|starcoder",

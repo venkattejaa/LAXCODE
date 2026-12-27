@@ -9,6 +9,7 @@ from aiohttp.test_utils import TestServer
 
 from laxcode.providers import PROVIDERS, Message, ProviderConfig, ProviderError, ToolCall
 from laxcode.providers import openai as openai_module
+from laxcode.providers.base import FULL
 from laxcode.providers.openai import LocalProvider
 from laxcode.tools import get_registry
 
@@ -271,6 +272,21 @@ async def test_a_local_model_that_only_thinks_is_asked_once_more_without_it(conn
     assert (await provider.chat(HISTORY)).content == "hi"  # the next question may think again
     assert [body.get("reasoning_effort") for *_, body in seen] == [None, "none", None]
     assert (await provider.chat(HISTORY)).finish_reason == "length"  # this server doesn't take it
+
+
+@pytest.mark.parametrize("said", ["half an answ", "<think>Let me"])
+async def test_an_answer_never_pushes_out_the_start(connect, said):
+    cut = {"choices": [{"message": {"content": said}, "finish_reason": "length"}]}
+    provider, seen = await connect(
+        "local", counted("one", 9000), Ollama(m=16384), cut, cut, model="m", max_tokens=16384
+    )
+    await provider.chat(HISTORY)
+    new = [Message("assistant", "one"), Message("user", "code " * 1700)]
+    assert (
+        await provider.chat([*HISTORY, *new])
+    ).finish_reason == FULL  # so /compact is the advice
+    size = 9000 + openai_module.guess(provider._messages(new))
+    assert 4096 <= seen[-1][3]["max_tokens"] == 16384 - size
 
 
 async def test_other_apps_that_do_not_say_their_room_are_asked_as_before(connect):

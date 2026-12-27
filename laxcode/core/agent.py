@@ -19,7 +19,7 @@ from rich.text import Text
 
 from .. import tools as _tools  # noqa: F401  (registers the tools)
 from ..config.manager import ConfigManager
-from ..providers.base import Message, Provider, ProviderError, Response, ToolCall
+from ..providers.base import FULL, Message, Provider, ProviderError, Response, ToolCall
 from ..tools.base import (
     Tool,
     ToolResult,
@@ -58,7 +58,6 @@ change the points above.
 
 MAX_STEPS = 25
 MAX_RESULT = 20_000  # characters of one tool result that the model gets to see
-FULL = "model_context_window_exceeded"  # Claude's word for a conversation that has no room left
 CUT_OFF = ("length", "max_tokens", FULL)
 REFUSED = f"{SAID_NO} Do not try again or work around it. Ask what they want instead."
 NO_TERMINAL = "Refused: there is no terminal to ask the user on. They can allow it with --yes."
