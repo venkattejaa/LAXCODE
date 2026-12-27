@@ -5,15 +5,22 @@ from __future__ import annotations
 import abc
 import asyncio
 import json
+import math
 import re
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from email.utils import mktime_tz, parsedate_tz
 from typing import Any
 
 import aiohttp
 
 FULL = "model_context_window_exceeded"  # Claude's word for a conversation that has no room left
 TOO_LONG = re.compile(r"prompt is too long|context[ _](length|size|window)|maximum context", re.I)
+# Groq says "too large" when a request is over its limit per minute.
+LIMIT = re.compile(r"rate.?limit|tokens per (minute|day)|\bTPM\b", re.I)
+KINDS = {429: "limit", 402: "limit", 401: "key", 403: "key", 404: "model", 410: "model"}
+PATIENCE = 20  # seconds the user waits for a limit to end
 # Models in a provider's list that cannot hold a conversation.
 NOT_CHAT = re.compile(
     r"embed|rerank|retriev|guard|safety|reward|parse|whisper|tts|translate|clip|gliner|detector"
@@ -27,6 +34,26 @@ class ProviderError(RuntimeError):
 
     no_stream = False  # the server only gives this model's answers whole
     too_long = False  # the model has no room for this conversation
+    kind = ""  # why another key or model may still work: limit, key, model or down
+    wait: float | None = None  # seconds until that is over, if the provider says
+
+
+def _down(text: str) -> ProviderError:
+    error = ProviderError(text)
+    error.kind = "down"
+    return error
+
+
+def seconds_to_wait(header: str | None) -> float | None:
+    """What a Retry-After header asks for: a number of seconds, or a date"""
+    try:
+        seconds = float(header or "")
+    except ValueError:
+        date = parsedate_tz(header or "")
+        if date is None:
+            return None
+        seconds = mktime_tz(date) - time.time()
+    return min(max(seconds, 0.0), 86_400.0) if math.isfinite(seconds) else None
 
 
 @dataclass
@@ -85,11 +112,16 @@ class Provider(abc.ABC):
     default_base_url = ""
     default_model = ""
     retry_wait = 2.0
+    tries = 3
 
     def __init__(self, config: ProviderConfig):
         self.config = config
         self.base_url = (config.base_url or self.default_base_url).rstrip("/")
         self.session: aiohttp.ClientSession | None = None
+
+    @property
+    def name(self) -> str:
+        return f"{self.label}, {self.config.model}"
 
     @abc.abstractmethod
     async def chat(
@@ -131,8 +163,8 @@ class Provider(abc.ABC):
         if read:  # the limit is for each wait, because a long answer may take longer than that
             limit = aiohttp.ClientTimeout(total=None, connect=20, sock_read=self.config.timeout)
             options["timeout"] = limit
-        status, text = 0, ""
-        for attempt in range(3):
+        status, text, wait = 0, "", None
+        for attempt in range(self.tries):
             try:
                 async with self.session.request(
                     method, self.base_url + path, headers=self._headers(), json=body, **options
@@ -140,31 +172,36 @@ class Provider(abc.ABC):
                     if read and r.status == 200 and r.content_type == "text/event-stream":
                         return await read(r)
                     status, text = r.status, await r.text(errors="replace")
+                    wait = seconds_to_wait(r.headers.get("Retry-After"))
             except asyncio.TimeoutError:
-                raise ProviderError(
+                raise _down(
                     f"{self.label} did not answer within {self.config.timeout:.0f} seconds."
                 ) from None
             except aiohttp.ClientConnectorError:
-                raise ProviderError(
-                    f"Could not connect to {self.label} at {self.base_url}."
-                ) from None
+                raise _down(f"Could not connect to {self.label} at {self.base_url}.") from None
             except aiohttp.ClientError as e:  # the connection dropped part-way
-                status, text = 0, str(e) or "the connection dropped"
-            if status not in (0, 429, 502, 503, 529) or attempt == 2:
+                status, text, wait = 0, str(e) or "the connection dropped", None
+            if status not in (0, 429, 502, 503, 529) or attempt == self.tries - 1:
                 break
-            await asyncio.sleep(self.retry_wait * 2**attempt)
+            if (wait or 0) > PATIENCE:
+                break
+            await asyncio.sleep(max(wait or 0, self.retry_wait * 2**attempt))
         if status != 200:
-            raise self._error(status, text)
+            raise self._error(status, text, wait)
         try:
             return json.loads(text)
         except ValueError:
             raise ProviderError(f"{self.label} sent an answer that is not JSON.") from None
 
-    def _error(self, status: int, text: str) -> ProviderError:
+    def _error(self, status: int, text: str, wait: float | None = None) -> ProviderError:
         too_long = status == 413 or (status != 429 and bool(TOO_LONG.search(text)))
         error = ProviderError(self._explain(status, text, too_long))
         error.no_stream = status == 400 and bool(re.search(r"\bstream", text))
-        error.too_long = too_long
+        error.too_long, error.wait = too_long, wait
+        if status == 413 and LIMIT.search(text):
+            error.kind = "limit"
+        elif not too_long:
+            error.kind = "down" if status == 0 or status >= 500 else KINDS.get(status, "")
         return error
 
     def _explain(self, status: int, text: str, too_long: bool) -> str:
@@ -189,6 +226,11 @@ class Provider(abc.ABC):
                 "a summary of it, or /new to start over. "
                 "If a new one is too long as well, choose a model with more room, or lower "
                 f"max_tokens in the settings file, which /config shows. ({status}: {detail})"
+            )
+        if status in (402, 429):
+            return (
+                f"{self.label} says that a limit is reached ({status}: {detail}). Wait a little, or add "
+                "another key or a backup model: see /keys and /backups."
             )
         if status == 0:
             return f"The connection to {self.label} kept dropping ({detail})."

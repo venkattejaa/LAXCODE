@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- New: as many keys as you like, and backup models. When a key reaches its limit or a service is down, the next key or model in your list answers at once, and LAXCODE tells you. See `/keys` and `/backups`.
+- New services: Groq, Google Gemini, OpenRouter, Mistral, Cerebras, Sarvam and DeepSeek.
+- `/model` switches the model in the middle of a conversation.
+- When a service says how long a limit lasts, LAXCODE waits that long or tells you, instead of trying again for nothing.
+
 ## 1.5.1 (2026-12-27)
 
 - With Ollama, a long conversation no longer loses its start without a word. When there is no room left, Ollama leaves out the oldest messages, such as what you asked for, and answers as if nothing had happened. LAXCODE now counts along, keeps room for the answer, stops before that happens and points you to `/compact`.

@@ -125,7 +125,9 @@ class OpenAIProvider(Provider):
             except (ValueError, KeyError, TypeError, AttributeError):
                 raise ProviderError(f"{self.label} sent an answer I can't read.") from None
             if problem:
-                raise self._error(500, json.dumps(problem, ensure_ascii=False))
+                code = problem.get("code") if isinstance(problem, dict) else None
+                status = code if isinstance(code, int) and 400 <= code < 600 else 500
+                raise self._error(status, json.dumps(problem, ensure_ascii=False))
             if time.monotonic() - last >= SHOW_EVERY:
                 seen = THINKING.sub("", text)
                 if not "<think>".startswith(seen.strip()):  # that could still become private

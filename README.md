@@ -27,6 +27,7 @@ that the one you pick works.
 | Provider | Cost | What you need |
 |---|---|---|
 | `nvidia` | Free | A key from [build.nvidia.com](https://build.nvidia.com) |
+| `groq`, `google`, `openrouter`, `mistral`, `cerebras`, `sarvam`, `deepseek` | See their sites | A key from that service |
 | `openai` | Paid | A key from [platform.openai.com](https://platform.openai.com) |
 | `anthropic` | Paid | A key from [platform.claude.com](https://platform.claude.com) |
 | `local` | Free | [Ollama](https://ollama.com), LM Studio, llama.cpp or any other OpenAI-compatible server |
@@ -38,6 +39,21 @@ are sent to that provider. With `local`, they go only to the address you enter.
 longer. Raise the context length in the Ollama app under Settings, to 16,000 or more if your memory allows. LAXCODE
 tells you when a conversation gets too long for it, before anything is forgotten. Models whose names end in `cloud`
 run on Ollama's servers, not on your computer.
+
+## Never stuck at a limit
+
+Save as many keys as you like, for as many services as you like, and put more models behind the first one:
+
+```bash
+laxcode keys add groq                          # asks for the key, hidden while you type
+laxcode backups add groq openai/gpt-oss-120b   # answers when the first model can't
+laxcode backups                                # who answers, in order
+```
+
+When a key reaches its limit, LAXCODE goes on with the next key at once, and then with your backups, and tells you when
+another model answers. It leaves a key alone for as long as the service asks. Your project only goes to models in that
+list: a local model is never replaced by a cloud one unless you add it. Keys of the same account often share one limit, so a
+second service helps more than a second key. Please keep to each service's own rules about accounts.
 
 ## Use
 
@@ -60,6 +76,8 @@ Answers appear while the model writes them. In a chat, Ctrl+C stops the current 
 | `/new` | Start a new conversation |
 | `/compact` | Go on with a summary, when a conversation gets long. The whole one stays saved |
 | `/sessions` and `/resume ID` | List saved conversations and continue one |
+| `/model` | Show the models, or switch in the middle of a chat: `/model groq NAME` |
+| `/keys` and `/backups` | Show and change your keys and backup models |
 | `/tools` and `/config` | Show what LAXCODE can do, and your settings |
 
 **Project rules.** Put a file called `AGENTS.md` in the folder where you start LAXCODE, and it follows what you write
@@ -94,8 +112,8 @@ Read what you allow, and keep your work in Git.
 
 Everything is in `.laxcode` in your home folder: `config.json`, your keys and your conversations. Keys are
 plain text files that only your user account should be able to read, and they are never shown or put in
-`config.json`. You can use `NVIDIA_API_KEY`, `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` instead, and those
-come first.
+`config.json`. Each has one key on every line. You can also use environment variables such as `NVIDIA_API_KEY`,
+`GROQ_API_KEY`, `GEMINI_API_KEY` or `GROQ_API_KEY_2`, and those come first.
 
 `config.json` also holds `max_tokens` (the longest answer), `timeout` (the seconds to wait for a silent model), `temperature`, `top_p`,
 `show_tokens` and `auto_save`. Set `auto_save` to `false` to keep no conversations.
@@ -114,8 +132,8 @@ Anything else: [open an issue](https://github.com/venkattejaa/LAXCODE/issues).
 
 ## Status
 
-Version 1.5 has automatic tests on Windows, macOS and Linux. NVIDIA has been used with real models. OpenAI,
-Claude and local servers have so far only been tested against stand-in servers, so reports are welcome.
+Version 1.5 has automatic tests on Windows, macOS and Linux. NVIDIA has been used with real models. All other
+services and local servers have so far only been tested against stand-in servers, so reports are welcome.
 
 [What changed](CHANGELOG.md) · [How to contribute](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
 

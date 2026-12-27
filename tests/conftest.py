@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 
@@ -14,5 +16,6 @@ def work(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_real_keys(monkeypatch):
-    for name in ("NVIDIA_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
-        monkeypatch.delenv(name, raising=False)
+    for name in list(os.environ):
+        if "_API_KEY" in name:
+            monkeypatch.delenv(name)

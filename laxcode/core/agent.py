@@ -18,7 +18,9 @@ from rich.spinner import Spinner
 from rich.text import Text
 
 from .. import tools as _tools  # noqa: F401  (registers the tools)
+from ..config import models
 from ..config.manager import ConfigManager
+from ..providers import Rests, Router
 from ..providers.base import FULL, Message, Provider, ProviderError, Response, ToolCall
 from ..tools.base import (
     Tool,
@@ -120,13 +122,33 @@ class LaxcodeAgent:
         always_yes: bool = False,
         ask: Callable[[Tool, dict], bool] | None = None,
     ):
-        self.provider, self.config = provider, config
+        self.config = config
         self.console = console or Console()
+        self.use(provider)
         self.store = store or SessionStore()
         self.always_yes = always_yes
         self.ask = ask
         self.tools = get_registry()
         self.new_session()
+
+    def use(self, provider: Provider | Router) -> None:
+        self.provider = provider
+        if isinstance(provider, Router):
+            self.rests = provider.rests
+            provider.tell = lambda text: self.console.print(Text(visible(text), style="yellow"))
+
+    def _choose_model(self, name: str, words: list[str], run: Callable) -> None:
+        """The user changes a key, the model or a backup. The conversation goes on."""
+        c = self.config
+        if name == "keys" and words[:2] == ["remove", c.config.provider]:
+            if len(c.get_api_keys(c.config.provider)) == 1:
+                raise ProviderError(
+                    "You are using this key. Choose another model first, with /model."
+                )
+        if models.change(self.console, c, name, words, run):
+            old, new = self.provider, c.make_provider(getattr(self, "rests", None) or Rests())
+            self.use(new)
+            run(old.close())
 
     def new_session(self) -> None:
         self.session = Session(workspace=os.getcwd())
@@ -363,6 +385,8 @@ class LaxcodeAgent:
                 title = " ".join(first.split())[:60]
                 self.console.print(Text(f"{s.session_id}  {s.updated_at[:16]}  {visible(title)}"))
             self.console.print("Open one with /resume ID")
+        elif name in ("/keys", "/backups", "/model"):
+            self._choose_model(name[1:], rest.split(), run)
         elif name == "/tools":
             show_tools(self.console)
         elif name == "/config":
@@ -381,6 +405,9 @@ COMMANDS = """[bold]/read[/bold] FILE        show a file
 [bold]/compact[/bold]          go on with a summary, when a conversation gets long
 [bold]/sessions[/bold]         list saved conversations
 [bold]/resume[/bold] ID        continue a saved conversation
+[bold]/model[/bold]            show the models, or choose one: /model groq NAME
+[bold]/backups[/bold]          who answers when a limit is reached: /backups add groq NAME
+[bold]/keys[/bold]             your keys, as many as you like: /keys add groq
 [bold]/tools[/bold]            what LAXCODE can do
 [bold]/config[/bold]           show your settings
 [bold]/clear[/bold]            clear the screen
@@ -405,11 +432,13 @@ def show_config(console: Console, manager: ConfigManager) -> None:
         "Provider": c.provider,
         "Model": c.model or "(none chosen)",
         "Address": c.base_url or "(the provider's usual one)",
+        "Backups": ", ".join(f"{b['provider']} {b['model']}" for b in c.backups) or "none",
         "Longest answer": f"{c.max_tokens:,} tokens",
         "Settings file": str(manager.config_file),
         "Workspace": str(Path.cwd()),
     }
     for provider in KEY_VARIABLES:
-        rows[f"Key for {provider}"] = "set" if manager.get_api_key(provider) else "none"
+        if count := len(manager.get_api_keys(provider)):
+            rows[f"Keys: {provider}"] = str(count)
     for name, value in rows.items():
         console.print(Text(f"{name:<18}{value}"))

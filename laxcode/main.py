@@ -13,13 +13,21 @@ from rich.prompt import Prompt
 from rich.text import Text
 
 from . import __version__
+from .config import models
 from .config.manager import KEY_VARIABLES, ConfigManager
 from .core.agent import LaxcodeAgent, show_config, show_tools
-from .providers import PROVIDERS, Message, ProviderConfig, ProviderError
+from .providers import PROVIDERS, Message, ProviderConfig, ProviderError, Router
 
 COMMANDS = ("setup", "models", "tools", "config", "help", "version")
 KEY_PAGES = {
     "nvidia": "https://build.nvidia.com (free)",
+    "groq": "https://console.groq.com/keys",
+    "google": "https://aistudio.google.com/apikey",
+    "openrouter": "https://openrouter.ai/keys",
+    "mistral": "https://console.mistral.ai/api-keys",
+    "cerebras": "https://cloud.cerebras.ai",
+    "sarvam": "https://dashboard.sarvam.ai",
+    "deepseek": "https://platform.deepseek.com/api_keys",
     "openai": "https://platform.openai.com (paid)",
     "anthropic": "https://platform.claude.com (paid)",
 }
@@ -53,7 +61,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="laxcode",
         description="An AI coding assistant for your terminal. It asks before it changes anything.",
-        epilog="commands: laxcode setup | models | tools | config",
+        epilog="commands: laxcode setup | models | keys | backups | tools | config",
     )
     parser.add_argument("message", nargs="*", help="what to do; leave it out to chat")
     parser.add_argument("--provider", choices=PROVIDERS, help="use this provider for this run")
@@ -90,13 +98,20 @@ def setup(console: Console, manager: ConfigManager, run: Runner) -> int:
     if provider == "local":
         address = PROVIDERS["local"].default_base_url
         c.base_url = Prompt.ask("Address", default=c.base_url or address, console=console)
-    elif not manager.get_api_key(provider) or (
-        Prompt.ask("You have a key. Keep it?", choices=["y", "n"], default="y", console=console)
-        == "n"
-    ):
-        key = getpass.getpass("Key (it stays hidden while you type or paste): ").strip()
-        if key:
-            manager.save_api_key(provider, key)
+    else:
+        count = len(manager.get_api_keys(provider))
+        answer = count and Prompt.ask(
+            f"You have {count} {'key' if count == 1 else 'keys'}. Keep, add another, or replace?",
+            choices=["keep", "add", "replace"],
+            default="keep",
+            console=console,
+        )
+        if answer != "keep":
+            key = getpass.getpass("Key (it stays hidden while you type or paste): ").strip()
+            if key and answer == "add":
+                manager.add_api_key(provider, key)
+            elif key:
+                manager.save_api_key(provider, key)
     names = run(list_models(manager))
     if names:
         console.print(Text("Models: " + ", ".join(names)))
@@ -106,13 +121,16 @@ def setup(console: Console, manager: ConfigManager, run: Runner) -> int:
 
     async def check():
         client = manager.make_provider()
+        first = client.routes[0] if isinstance(client, Router) else client
         try:
-            await client.chat([Message("user", "Reply with the word ok.")])
+            await first.chat([Message("user", "Reply with the word ok.")])
         finally:
             await client.close()
 
     with console.status("Checking that it works..."):
         run(check())
+    while manager.notices:
+        console.print(Text(manager.notices.pop(0), style="yellow"))
     console.print("[green]It works.[/green] Start with: laxcode")
     return 0
 
@@ -129,7 +147,10 @@ async def list_models(manager: ConfigManager) -> list[str]:
 
 def chat(console: Console, agent: LaxcodeAgent, run: Runner) -> None:
     console.print(f"[bold cyan]LAXCODE[/bold cyan] {__version__}")
-    console.print(Text(f"{agent.provider.label}, {agent.provider.config.model}", style="dim"))
+    line = f"{agent.provider.label}, {agent.provider.config.model}"
+    if isinstance(agent.provider, Router):
+        line += f"  (+{len(agent.provider.routes) - 1} ready to take over)"
+    console.print(Text(line, style="dim"))
     agent.show_rules()
     console.print("Say what you want done, or /help for commands.\n")
     while True:
@@ -186,6 +207,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.provider or args.model or args.base_url:
             manager.use(args.provider or manager.config.provider, args.model, args.base_url)
         command = args.message[0] if len(args.message) == 1 else ""
+        if args.message and models.is_command(args.message):
+            models.change(console, manager, args.message[0], args.message[1:], run)
+            return 0
+        if (args.provider or args.model or args.base_url) and command not in COMMANDS:
+            manager.config.backups = []  # exactly this one, for this run
         if command in COMMANDS:
             if command == "setup":
                 return setup(console, manager, run)
