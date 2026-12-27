@@ -14,7 +14,7 @@ import aiohttp
 # Models in a provider's list that cannot hold a conversation.
 NOT_CHAT = re.compile(
     r"embed|rerank|retriev|guard|safety|reward|parse|whisper|tts|translate|clip|gliner|detector"
-    r"|calibration|deci[ds]|moderation|dall-e|image|audio|realtime|transcribe|sora",
+    r"|calibration|deci[ds]|moderation|dall-e|image|audio|realtime|transcribe|sora|starcoder",
     re.I,
 )
 

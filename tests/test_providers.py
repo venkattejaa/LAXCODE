@@ -130,7 +130,7 @@ async def test_a_local_model_needs_no_key(connect):
 
 
 async def test_the_model_list_leaves_out_models_that_cannot_chat(connect):
-    names = ["b/chat", "a/chat", "a/embed-1", "x/guard"]
+    names = ["b/chat", "a/chat", "a/embed-1", "x/guard", "b/starcoder2-15b"]
     provider, _ = await connect("nvidia", {"data": [{"id": n} for n in names]})
     assert await provider.list_models() == ["a/chat", "b/chat"]
 

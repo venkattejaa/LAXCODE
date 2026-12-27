@@ -2,15 +2,12 @@
 
 ## 1.3.0 (2026-12-27)
 
-Every NVIDIA model that 1.2.0 offered has been retired, so 1.2.0 no longer works. This version does, and most
-of the code is new.
+Every NVIDIA model that 1.2.0 offered has been retired, so 1.2.0 no longer works. This version does, and most of the code is new.
 
 **Now it asks first**
 
-- Changing a file, running a command or the tests, and reading files that usually hold keys all need your yes.
-  You see the exact change or command. Before, commands and edits ran without asking.
-- Every tool stays inside the project folder. Before, searching and listing did not, and a folder whose name
-  started the same as the project's was also open.
+- Changing a file, running a command or the tests, and reading files that usually hold keys all need your yes. You see the exact change or command. Before, commands and edits ran without asking.
+- Every tool stays inside the project folder. Before, searching and listing did not, and a folder whose name started the same as the project's was also open.
 
 **Models**
 
@@ -21,8 +18,7 @@ of the code is new.
 
 **Fixed**
 
-- `apply_diff` could put lines in the wrong place or keep the marks of the diff. Now a diff is applied only if
-  every part fits.
+- `apply_diff` could put lines in the wrong place or keep the marks of the diff. Now a diff is applied only if every part fits.
 - `edit` could replace a whole file when asked to create it, and changed Windows line endings.
 - `grep` only searched a few kinds of files.
 - A command that took too long kept running in the background.
