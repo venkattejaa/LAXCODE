@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- LAXCODE follows the project rules in `AGENTS.md`, a file that other coding assistants read too. It can't switch off the questions.
+- On Windows, commands find the real Python. Before, `python` could open the Microsoft Store's placeholder, and the model believed Python was not installed.
+
 ## 1.3.1 (2026-12-27)
 
 - When a conversation is too long for the model, LAXCODE says so and what to do. Before, you got the provider's raw error on every message.

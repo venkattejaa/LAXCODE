@@ -186,6 +186,20 @@ async def test_a_slow_command_is_stopped_with_everything_it_started(work):
     assert not (work / "late.txt").exists()
 
 
+@pytest.mark.skipif(not WINDOWS, reason="only Windows has this placeholder")
+@pytest.mark.parametrize("real_one_later", [False, True])
+async def test_commands_find_python_behind_the_store_placeholder(work, monkeypatch, real_one_later):
+    store = work.parent / "WindowsApps"
+    store.mkdir()
+    (store / "python.exe").write_text("opens the Microsoft Store")
+    folders = [str(store), os.path.join(os.environ["SYSTEMROOT"], "System32")]
+    if real_one_later:
+        folders.append(os.path.dirname(sys.executable))
+    monkeypatch.setenv("PATH", os.pathsep.join(folders))
+    result = await use("bash", command='python -c "print(6 * 7)"')
+    assert result.success and result.output.strip() == "42", result.error
+
+
 async def test_what_a_finished_command_left_running(work):
     if WINDOWS:  # it can't be found any more, so the user hears about it
         code, text = await shell_tools.run_process("start /b ping -n 4 127.0.0.1", work, 1)

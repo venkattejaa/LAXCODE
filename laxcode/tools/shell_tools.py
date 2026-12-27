@@ -38,6 +38,32 @@ def blocked(command: str) -> str | None:
     return None
 
 
+def python() -> str:
+    """The Python of the user's project: the one on the path, or else LAXCODE's own.
+
+    shutil.which would also look in the current folder on Windows, so a project could bring its own.
+    """
+    names = ["python.exe"] if WINDOWS else ["python3", "python"]
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        # In WindowsApps, python.exe is usually a placeholder that only opens the Microsoft Store.
+        if os.path.isabs(folder) and Path(folder).name != "WindowsApps":
+            for name in names:
+                if os.path.isfile(program := os.path.join(folder, name)):
+                    return program
+    return sys.executable
+
+
+def _environment() -> dict[str, str]:
+    """For shell commands. Makes sure that "python" is a real one, not the Microsoft Store's."""
+    env = dict(os.environ)
+    if WINDOWS:
+        folders, real = env.get("PATH", "").split(os.pathsep), os.path.dirname(python())
+        first = next((f for f in folders if os.path.lexists(os.path.join(f, "python.exe"))), None)
+        if first != real:
+            env["PATH"] = os.pathsep.join([real, *folders])
+    return env
+
+
 async def run_process(argv: list[str] | str, cwd: Path, seconds: float) -> tuple[int | None, str]:
     """Run a program, or a shell command if given a string. Returns its exit code and output, or
     None and what happened if it took too long.
@@ -52,7 +78,7 @@ async def run_process(argv: list[str] | str, cwd: Path, seconds: float) -> tuple
         "start_new_session": not WINDOWS,
     }
     if isinstance(argv, str):
-        process = await asyncio.create_subprocess_shell(argv, **options)
+        process = await asyncio.create_subprocess_shell(argv, env=_environment(), **options)
     else:
         process = await asyncio.create_subprocess_exec(*argv, **options)
     output = None

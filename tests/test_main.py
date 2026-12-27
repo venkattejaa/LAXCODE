@@ -71,6 +71,9 @@ def test_the_chat_goes_on_after_ctrl_c_and_ends_at_the_end_of_input(run):
         def show_tokens(self):
             pass
 
+        def show_rules(self):
+            pass
+
     main.chat(console, Agent(), run)
     assert Agent.asked == ["/help", "first", "second"]
     assert "Stopped." in out.getvalue() and "an answer" in out.getvalue()

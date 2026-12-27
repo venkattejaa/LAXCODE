@@ -60,6 +60,14 @@ In a chat, Ctrl+C stops the current task and `/exit` leaves.
 | `/sessions` and `/resume ID` | List saved conversations and continue one |
 | `/tools` and `/config` | Show what LAXCODE can do, and your settings |
 
+**Project rules.** Put a file called `AGENTS.md` in the folder where you start LAXCODE, and it follows what you write
+there, in plain words. Other coding assistants read the same file. It can't switch off the questions below.
+
+```markdown
+Use Python 3.12 and type hints. Tests are in tests/ and run with pytest.
+Never edit the files in migrations/.
+```
+
 ## What it may do
 
 | Without asking | Only after you say yes |

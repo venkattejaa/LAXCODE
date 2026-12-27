@@ -130,6 +130,7 @@ async def list_models(manager: ConfigManager) -> list[str]:
 def chat(console: Console, agent: LaxcodeAgent, run: Runner) -> None:
     console.print(f"[bold cyan]LAXCODE[/bold cyan] {__version__}")
     console.print(Text(f"{agent.provider.label}, {agent.provider.config.model}", style="dim"))
+    agent.show_rules()
     console.print("Say what you want done, or /help for commands.\n")
     while True:
         try:
@@ -203,6 +204,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         agent = LaxcodeAgent(manager.make_provider(), manager, always_yes=args.yes)
         if args.message:
+            agent.show_rules()
             agent.render_response(run(agent.process_message(" ".join(args.message))))
         else:
             chat(console, agent, run)

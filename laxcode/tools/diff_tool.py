@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import os
 import re
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +17,7 @@ from .base import (
     workspace_path,
 )
 from .file_tools import load_text, save_text
-from .shell_tools import WINDOWS, run_process
+from .shell_tools import python, run_process
 
 HEADER = re.compile(r"@@(?: -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))?)? @@")
 
@@ -129,21 +127,6 @@ class FileDiffTool(Tool):
         except (ValueError, OSError) as e:
             return ToolResult.fail(str(e))
         return ToolResult.ok(f"Changed {file_path} in {len(hunks)} place(s)", hunks=len(hunks))
-
-
-def python() -> str:
-    """The Python of the user's project: the one on the path, or else LAXCODE's own.
-
-    shutil.which would also look in the current folder on Windows, so a project could bring its own.
-    """
-    names = ["python.exe"] if WINDOWS else ["python3", "python"]
-    for folder in os.environ.get("PATH", "").split(os.pathsep):
-        # In WindowsApps, python.exe is usually a placeholder that only opens the Microsoft Store.
-        if os.path.isabs(folder) and Path(folder).name != "WindowsApps":
-            for name in names:
-                if os.path.isfile(program := os.path.join(folder, name)):
-                    return program
-    return sys.executable
 
 
 @register_tool
