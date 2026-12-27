@@ -5,12 +5,42 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 import uuid
+from collections.abc import AsyncIterator
 from typing import Any
 
 import aiohttp
 
-from .base import Message, Provider, ProviderError, Response, ToolCall
+from .base import Message, Provider, ProviderError, Response, Show, ToolCall
+
+SHOW_EVERY = 0.1  # seconds
+# Some models put their private thinking in front of the answer.
+THINKING = re.compile(r"^\s*<think>.*?(</think>|\Z)\s*", re.S)
+
+
+async def _lines(r: aiohttp.ClientResponse) -> AsyncIterator[str]:
+    """aiohttp's own way to get lines refuses long ones, and a whole file can be in one."""
+    rest = b""
+    async for data in r.content.iter_any():
+        *lines, rest = (rest + data).split(b"\n")
+        for line in lines:
+            yield line.decode("utf-8", "replace").strip()
+    yield rest.decode("utf-8", "replace").strip()
+
+
+def _join(calls: list[dict], part: dict) -> None:
+    """Add a piece of a call: first its name, then its arguments bit by bit. Servers differ in the
+    rest. Some leave out the number, give every call the same one, or put a new id on every piece."""
+    number, id, f = part.get("index"), part.get("id"), part.get("function") or {}
+    name, arguments = f.get("name") or "", f.get("arguments") or ""
+    old = next((c for c in reversed(calls) if number is None or c["index"] == number), None)
+    if old is None or (name and old["function"]["name"] and not (id and id == old["id"])):
+        new = {"name": name, "arguments": arguments}
+        calls.append({"index": number, "id": id, "function": new})
+    else:
+        old["function"]["name"] = old["function"]["name"] or name
+        old["function"]["arguments"] += arguments
 
 
 def read_arguments(text: Any) -> dict[str, Any] | None:
@@ -29,6 +59,7 @@ class OpenAIProvider(Provider):
 
     label = "OpenAI"
     default_base_url = "https://api.openai.com/v1"
+    streams = True
 
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.config.api_key}"} if self.config.api_key else {}
@@ -63,7 +94,64 @@ class OpenAIProvider(Provider):
                 out.append(self._message(m))
         return out
 
-    async def chat(self, messages: list[Message], tools: list[dict] | None = None) -> Response:
+    async def _read(self, r: aiohttp.ClientResponse, show: Show) -> dict[str, Any]:
+        """Put a streamed answer together, so the rest works as if it had come in one piece."""
+        text, calls, reason, usage, done, last = "", [], "", None, False, 0.0
+        async for line in _lines(r):
+            kind, _, data = line.partition(":")
+            if kind not in ("data", "error") or not data.strip():
+                continue
+            if data.strip() == "[DONE]":
+                done = True
+                break
+            try:
+                chunk = json.loads(data)
+                problem = chunk if kind == "error" else chunk.get("error")
+                for choice in (chunk.get("choices") or [])[:1]:
+                    delta = choice.get("delta") or {}
+                    text += delta.get("content") or ""
+                    for part in delta.get("tool_calls") or []:
+                        _join(calls, part)
+                    reason = choice.get("finish_reason") or reason
+                usage = chunk.get("usage") or usage
+            except (ValueError, KeyError, TypeError, AttributeError):
+                raise ProviderError(f"{self.label} sent an answer I can't read.") from None
+            if problem:
+                raise ProviderError(self._explain(500, json.dumps(problem, ensure_ascii=False)))
+            if time.monotonic() - last >= SHOW_EVERY:
+                seen = THINKING.sub("", text)
+                if not "<think>".startswith(seen.strip()):  # that could still become private
+                    show(seen)
+                    last = time.monotonic()
+        if not (done or reason):  # it broke off, so a call in it may be only half there
+            raise aiohttp.ClientPayloadError("the answer has no end")
+        message = {"content": text, "tool_calls": calls}
+        return {"choices": [{"message": message, "finish_reason": reason}], "usage": usage}
+
+    async def _send(self, body: dict, show: Show | None) -> dict[str, Any]:
+        path = "/chat/completions"
+        if not (show and self.streams):
+            return await self._request("POST", path, body)
+
+        async def read(r: aiohttp.ClientResponse) -> dict[str, Any]:
+            try:
+                return await self._read(r, show)
+            except aiohttp.ClientError:
+                show("")
+                raise
+
+        live = {**body, "stream": True, "stream_options": {"include_usage": True}}
+        try:
+            return await self._request("POST", path, live, read)
+        except ProviderError as e:
+            if not e.no_stream:
+                raise
+        self.streams = False
+        return await self._request("POST", path, body)
+
+    async def chat(
+        self, messages: list[Message], tools: list[dict] | None = None, show: Show | None = None
+    ) -> Response:
         body = {
             "model": self.config.model,
             "messages": self._messages(messages),
@@ -71,7 +159,7 @@ class OpenAIProvider(Provider):
         }
         if tools:
             body["tools"] = tools
-        data = await self._request("POST", "/chat/completions", body)
+        data = await self._send(body, show)
         try:
             choice = data["choices"][0]
             message = choice["message"]
@@ -83,9 +171,7 @@ class OpenAIProvider(Provider):
                 )
                 for c in message.get("tool_calls") or []
             ]
-            text = message.get("content") or ""
-            # Some models put their private thinking in front of the answer.
-            text = re.sub(r"^\s*<think>.*?(</think>|\Z)\s*", "", text, flags=re.S)
+            text = THINKING.sub("", message.get("content") or "")
         except (KeyError, IndexError, TypeError, AttributeError):
             raise ProviderError(f"{self.label} sent an answer I can't read.") from None
         usage = data.get("usage") or {}
@@ -118,8 +204,10 @@ class LocalProvider(CompatibleProvider):
     needs = 8000  # tokens
     checked = False
 
-    async def chat(self, messages: list[Message], tools: list[dict] | None = None) -> Response:
-        response = await super().chat(messages, tools)
+    async def chat(
+        self, messages: list[Message], tools: list[dict] | None = None, show: Show | None = None
+    ) -> Response:
+        response = await super().chat(messages, tools, show)
         if not self.checked:  # now the model is loaded, so its room is known
             room = await self._room()
             if room is not None and room < self.needs:

@@ -6,6 +6,7 @@ import abc
 import asyncio
 import json
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -22,6 +23,8 @@ NOT_CHAT = re.compile(
 
 class ProviderError(RuntimeError):
     """A problem described in words the user can act on."""
+
+    no_stream = False  # the server only gives this model's answers whole
 
 
 @dataclass
@@ -70,6 +73,9 @@ class ProviderConfig:
     timeout: float = 300.0
 
 
+Show = Callable[[str], None]
+
+
 class Provider(abc.ABC):
     """Base class for providers"""
 
@@ -84,8 +90,11 @@ class Provider(abc.ABC):
         self.session: aiohttp.ClientSession | None = None
 
     @abc.abstractmethod
-    async def chat(self, messages: list[Message], tools: list[dict] | None = None) -> Response:
-        """Send the conversation and get one complete answer"""
+    async def chat(
+        self, messages: list[Message], tools: list[dict] | None = None, show: Show | None = None
+    ) -> Response:
+        """Send the conversation and get one complete answer. A provider that can, also calls show(text)
+        with the answer so far, again and again. An empty text means that it starts again."""
 
     @abc.abstractmethod
     def _headers(self) -> dict[str, str]:
@@ -100,16 +109,29 @@ class Provider(abc.ABC):
             raise ProviderError(f"{self.label} sent a model list I can't read.") from None
         return sorted((n for n in names if not NOT_CHAT.search(n)), key=str.lower)
 
-    async def _request(self, method: str, path: str, body: dict | None = None) -> dict[str, Any]:
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        body: dict | None = None,
+        read: Callable[[aiohttp.ClientResponse], Awaitable[dict]] | None = None,
+    ) -> dict[str, Any]:
+        """read puts an answer together that the server sends bit by bit, if it does."""
         if self.session is None:
             timeout = aiohttp.ClientTimeout(total=self.config.timeout, connect=20)
             self.session = aiohttp.ClientSession(timeout=timeout)
+        options: dict[str, Any] = {}
+        if read:  # the limit is for each wait, because a long answer may take longer than that
+            limit = aiohttp.ClientTimeout(total=None, connect=20, sock_read=self.config.timeout)
+            options["timeout"] = limit
         status, text = 0, ""
         for attempt in range(3):
             try:
                 async with self.session.request(
-                    method, self.base_url + path, headers=self._headers(), json=body
+                    method, self.base_url + path, headers=self._headers(), json=body, **options
                 ) as r:
+                    if read and r.status == 200 and r.content_type == "text/event-stream":
+                        return await read(r)
                     status, text = r.status, await r.text(errors="replace")
             except asyncio.TimeoutError:
                 raise ProviderError(
@@ -125,7 +147,9 @@ class Provider(abc.ABC):
                 break
             await asyncio.sleep(self.retry_wait * 2**attempt)
         if status != 200:
-            raise ProviderError(self._explain(status, text))
+            error = ProviderError(self._explain(status, text))
+            error.no_stream = status == 400 and bool(re.search(r"\bstream", text))
+            raise error
         try:
             return json.loads(text)
         except ValueError:

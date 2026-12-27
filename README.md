@@ -49,7 +49,7 @@ laxcode models                               # the models you can use now
 laxcode --provider local --model qwen3:8b    # something else, only for this run
 ```
 
-In a chat, Ctrl+C stops the current task and `/exit` leaves.
+Answers appear while the model writes them. In a chat, Ctrl+C stops the current task and `/exit` leaves.
 
 | Command | What it does |
 |---|---|
@@ -95,7 +95,7 @@ plain text files that only your user account should be able to read, and they ar
 `config.json`. You can use `NVIDIA_API_KEY`, `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` instead, and those
 come first.
 
-`config.json` also holds `max_tokens` (the longest answer), `timeout` in seconds, `temperature`, `top_p`,
+`config.json` also holds `max_tokens` (the longest answer), `timeout` (the seconds to wait for a silent model), `temperature`, `top_p`,
 `show_tokens` and `auto_save`. Set `auto_save` to `false` to keep no conversations.
 
 ## If something goes wrong
@@ -112,7 +112,7 @@ Anything else: [open an issue](https://github.com/venkattejaa/LAXCODE/issues).
 
 ## Status
 
-Version 1.3 has automatic tests on Windows, macOS and Linux. NVIDIA has been used with real models. OpenAI,
+Version 1.4 has automatic tests on Windows, macOS and Linux. NVIDIA has been used with real models. OpenAI,
 Claude and local servers have so far only been tested against stand-in servers, so reports are welcome.
 
 [What changed](CHANGELOG.md) · [How to contribute](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)

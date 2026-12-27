@@ -1,5 +1,6 @@
 """Connections to AI providers, against a stand-in server on this computer"""
 
+import asyncio
 import json
 
 import pytest
@@ -7,6 +8,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from laxcode.providers import PROVIDERS, Message, ProviderConfig, ProviderError, ToolCall
+from laxcode.providers import openai as openai_module
 from laxcode.tools import get_registry
 
 KEY = "made-up-key-123"
@@ -19,6 +21,44 @@ class Ollama(dict):
         super().__init__(
             models=[{"name": n + ":latest", "context_length": r} for n, r in rooms.items()]
         )
+
+
+class Stream:
+    """An answer that is sent while it is written, cut at any byte. ends=False breaks the connection."""
+
+    def __init__(self, *chunks, ends=True, size=7, pause=0.0):
+        self.chunks, self.ends, self.size, self.pause = chunks, ends, size, pause
+
+    async def send(self, request):
+        r = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await r.prepare(request)
+        text = "".join(f"data: {json.dumps(c, ensure_ascii=False)}\n\n" for c in self.chunks)
+        data = (": hello\n\n" + text + ("data: [DONE]\n\n" if self.ends else "")).encode()
+        for i in range(0, len(data), self.size):
+            await r.write(data[i : i + self.size])
+            await asyncio.sleep(self.pause)
+        if not self.ends:
+            request.transport.abort()
+        return r
+
+
+def said(text, size=3):
+    return [
+        {"choices": [{"delta": {"content": text[i : i + size]}}]} for i in range(0, len(text), size)
+    ]
+
+
+def piece(**part):
+    return {"choices": [{"delta": {"tool_calls": [part]}}]}
+
+
+def end(reason="stop"):
+    return {"choices": [{"delta": {}, "finish_reason": reason}]}
+
+
+@pytest.fixture(autouse=True)
+def show_everything(monkeypatch):
+    monkeypatch.setattr(openai_module, "SHOW_EVERY", 0)
 
 
 @pytest.fixture
@@ -35,6 +75,8 @@ async def connect():
                 return web.Response(status=404)  # not Ollama
             seen.append((request.method, request.path, dict(request.headers), body))
             answer = queue.pop(0)
+            if isinstance(answer, Stream):
+                return await answer.send(request)
             if isinstance(answer, tuple):
                 return web.Response(status=answer[0], text=answer[1])
             return web.json_response(answer)
@@ -239,3 +281,118 @@ async def test_claude_gets_its_own_form_and_its_answers_back_unchanged(connect):
     assert kinds == ["tool_result", "tool_result", "text"] and len(body["messages"]) == 3
     assert not {"temperature", "top_p", "top_k"} & set(body)
     assert set(body["tools"][0]) == {"name", "description", "input_schema"}
+
+
+# Answers that are shown while they are written
+
+
+async def test_the_answer_grows_and_ends_the_same(connect):
+    text = "రైలు శుక్రవారం.\u2028Next line\x85 and `code` 🚆"
+    usage = {"choices": [], "usage": {"prompt_tokens": 7, "completion_tokens": 5}}
+    provider, seen = await connect("nvidia", Stream(*said(text), end(), usage))
+    shown = []
+    response = await provider.chat(HISTORY, None, shown.append)
+    assert response.content == text and response.finish_reason == "stop"
+    assert (response.input_tokens, response.output_tokens) == (7, 5)
+    assert len(shown) > 5 and all(text.startswith(s) for s in shown)
+    assert seen[0][3]["stream"] is True and seen[0][3]["stream_options"] == {"include_usage": True}
+
+
+async def test_nothing_is_streamed_when_nobody_watches(connect):
+    provider, seen = await connect("nvidia", answer(content="whole"))
+    assert (await provider.chat(HISTORY)).content == "whole" and "stream" not in seen[0][3]
+
+
+async def test_a_server_that_does_not_stream_still_works(connect):
+    provider, _ = await connect("local", answer(content="whole"))
+    assert (await provider.chat(HISTORY, None, lambda text: None)).content == "whole"
+
+
+async def test_private_thinking_is_never_shown(connect):
+    text = "<think>the user is rude</think> Hello, 1 < 2"
+    provider, _ = await connect("nvidia", Stream(*said(text, 1), end()))
+    shown = []
+    assert (await provider.chat(HISTORY, None, shown.append)).content == "Hello, 1 < 2"
+    assert shown[-1] == "Hello, 1 < 2"
+    assert not any("think" in s or "rude" in s or s.startswith("<") for s in shown)
+
+
+ONE, TWO = {"name": "one", "arguments": '{"x": 1}'}, {"name": "two", "arguments": '{"x": 2}'}
+
+
+@pytest.mark.parametrize(
+    "pieces",
+    [
+        [{"id": "a", "function": ONE}, {"id": "b", "function": TWO}],
+        [{"function": ONE}, {"function": TWO}],
+        [{"index": 0, "id": "a", "function": ONE}, {"index": 0, "id": "b", "function": TWO}],
+        [
+            {"index": 0, "id": "a", "function": {"name": "one"}},
+            {"index": 0, "id": "new", "function": {"arguments": '{"x":'}},
+            {"index": 1, "id": "b", "function": {"name": "two", "arguments": '{"x"'}},
+            {"index": 0, "function": {"arguments": " 1}"}},
+            {"index": 1, "id": "b", "function": {"name": "two", "arguments": ": 2}"}},
+        ],
+    ],
+    ids=["no number", "no number or id", "same number", "mixed pieces"],
+)
+async def test_calls_in_pieces_are_put_together(connect, pieces):
+    provider, _ = await connect("nvidia", Stream(*(piece(**p) for p in pieces), end("tool_calls")))
+    response = await provider.chat(HISTORY, None, lambda text: None)
+    assert [(c.name, c.arguments) for c in response.tool_calls] == [
+        ("one", {"x": 1}),
+        ("two", {"x": 2}),
+    ]
+
+
+async def test_a_very_long_call_in_one_piece(connect):
+    text = "x" * 400_000
+    whole = piece(index=0, id="a", function={"name": "edit", "arguments": json.dumps({"t": text})})
+    provider, _ = await connect("nvidia", Stream(whole, end("tool_calls"), size=60_000))
+    response = await provider.chat(HISTORY, None, lambda text: None)
+    assert response.tool_calls[0].arguments == {"t": text}
+
+
+async def test_an_answer_that_breaks_off_is_asked_for_again(connect):
+    # The call is complete, but without an end more could have been on its way.
+    half = Stream(*said("First try"), piece(index=0, id="a", function=ONE), ends=False)
+    provider, _ = await connect("nvidia", half, Stream(*said("Second"), end()))
+    shown = []
+    response = await provider.chat(HISTORY, None, shown.append)
+    assert response.content == "Second" and not response.tool_calls
+    assert not any("First" in s for s in shown[shown.index("") :])
+    provider, seen = await connect("nvidia", half, half, half)
+    with pytest.raises(ProviderError, match="kept dropping"):
+        await provider.chat(HISTORY, None, shown.append)
+    assert len(seen) == 3
+
+
+async def test_an_error_in_the_middle_is_explained_without_the_key(connect):
+    broken = {"error": {"message": f"maximum context length reached for {KEY}", "code": 400}}
+    provider, _ = await connect("nvidia", Stream(*said("Hel"), broken), Stream([1]))
+    with pytest.raises(ProviderError, match="/new") as e:
+        await provider.chat(HISTORY, None, lambda text: None)
+    assert KEY not in str(e.value)
+    with pytest.raises(ProviderError, match="can't read"):
+        await provider.chat(HISTORY, None, lambda text: None)
+
+
+async def test_who_may_not_stream_gets_whole_answers(connect):
+    refusal = "Your organization must be verified to stream this model."
+    provider, seen = await connect(
+        "openai", (400, refusal), answer(content="one"), answer(content="two")
+    )
+    for text in ("one", "two"):
+        assert (await provider.chat(HISTORY, None, lambda text: None)).content == text
+    assert ["stream" in body for *_, body in seen] == [True, False, False]
+
+
+async def test_a_long_answer_may_take_longer_than_the_limit(connect):
+    slow = Stream(*said("a b c d e f g h", 1), end(), size=60, pause=0.1)
+    provider, _ = await connect("local", slow, Ollama(), timeout=0.6)
+    began = asyncio.get_running_loop().time()
+    assert (await provider.chat(HISTORY, None, lambda text: None)).content == "a b c d e f g h"
+    assert asyncio.get_running_loop().time() - began > 0.6
+    provider, _ = await connect("nvidia", Stream(*said("abc"), end(), pause=2), timeout=0.3)
+    with pytest.raises(ProviderError, match="did not answer within"):
+        await provider.chat(HISTORY, None, lambda text: None)

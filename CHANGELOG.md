@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.4.0 (2026-12-27)
 
+- You see the answer while it is written, with NVIDIA, OpenAI and local models. Claude's answers still come in one piece.
+- A long answer no longer fails after 5 minutes. The time limit now only counts how long the model says nothing, which helps with slow models on your own computer.
+- Ctrl+C keeps what was already written, so you can say "go on".
 - LAXCODE follows the project rules in `AGENTS.md`, a file that other coding assistants read too. It can't switch off the questions. With `--yes` you get a warning, because then there are none.
 - On Windows, commands find the real Python. Before, `python` could open the Microsoft Store's placeholder, and the model believed Python was not installed.
 

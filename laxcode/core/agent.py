@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import platform
 import sys
@@ -9,8 +10,11 @@ from collections.abc import Callable
 from pathlib import Path
 
 from rich.console import Console
+from rich.live import Live
 from rich.markdown import Markdown
 from rich.panel import Panel
+from rich.segment import Segment
+from rich.spinner import Spinner
 from rich.text import Text
 
 from .. import tools as _tools  # noqa: F401  (registers the tools)
@@ -62,6 +66,19 @@ NO_TERMINAL = "Refused: there is no terminal to ask the user on. They can allow 
 def visible(text: str) -> str:
     """Show hidden control characters, so text can't disguise what it does."""
     return "".join(c if c in "\n\t" or c.isprintable() else f"<{ord(c):#x}>" for c in text)
+
+
+class Tail:
+    """The newest part of an unfinished answer, as much as fits on the screen"""
+
+    def __init__(self, text: str):
+        self.text = text
+
+    def __rich_console__(self, console, options):
+        lines = console.render_lines(Markdown(visible(self.text)), options, pad=False)
+        for line in lines[-max(1, console.height - 4) :]:
+            yield from line
+            yield Segment.line()
 
 
 def shorten(text: str, limit: int = MAX_RESULT) -> str:
@@ -169,6 +186,27 @@ class LaxcodeAgent:
 
     # The conversation
 
+    async def _ask_model(self) -> Response:
+        """One answer, on the screen while it is written. It goes away at the end, because the whole
+        answer is printed then."""
+        waiting, seen = Spinner("dots", "Thinking..."), ""
+
+        def show(text: str) -> None:
+            nonlocal seen
+            seen = text
+            self.live.update(Tail(text) if text.strip() else waiting)
+
+        self.live = Live(waiting, console=self.console, transient=True, refresh_per_second=8)
+        try:
+            with self.live:
+                tools = self.tools.get_all_schemas()
+                return await self.provider.chat(self.session.messages, tools, show)
+        except asyncio.CancelledError:  # Ctrl+C. What the user has read stays, also for the model.
+            if seen.strip():
+                self.render_response(seen)
+                self.session.add(Message("assistant", seen + "\n\n(Stopped by the user.)"))
+            raise
+
     def _answer_tool(self, call: ToolCall, text: str) -> None:
         self.session.add(Message("tool", shorten(text), tool_call_id=call.id))
 
@@ -178,9 +216,7 @@ class LaxcodeAgent:
         cut_before = False
         try:
             for _ in range(MAX_STEPS):
-                with self.console.status("Thinking..."):
-                    schemas = self.tools.get_all_schemas()
-                    response = await self.provider.chat(self.session.messages, schemas)
+                response = await self._ask_model()
                 self._remember(response)
                 if not response.tool_calls:
                     return self._final_text(response)

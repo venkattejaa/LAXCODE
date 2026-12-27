@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .base import Message, Provider, ProviderError, Response, ToolCall
+from .base import Message, Provider, ProviderError, Response, Show, ToolCall
 
 
 def _id(text: str) -> str:
@@ -67,7 +67,9 @@ class AnthropicProvider(Provider):
             ]
         return body
 
-    async def chat(self, messages: list[Message], tools: list[dict] | None = None) -> Response:
+    async def chat(
+        self, messages: list[Message], tools: list[dict] | None = None, show: Show | None = None
+    ) -> Response:
         data = await self._request("POST", "/messages", self._body(messages, tools))
         try:
             blocks = data["content"]

@@ -22,9 +22,11 @@ class Script:
     def __init__(self, *replies):
         self.replies, self.sent, self.config = list(replies), [], ProviderConfig("m")
 
-    async def chat(self, messages, tools=None):
+    async def chat(self, messages, tools=None, show=None):
         self.sent.append([(m.role, m.content) for m in messages])
         reply = self.replies.pop(0)
+        if callable(reply):
+            reply = await reply(show)
         if isinstance(reply, Exception):
             raise reply
         if isinstance(reply, Response):
@@ -264,6 +266,52 @@ def test_project_rules_from_elsewhere_are_left_out(make, work, target):
     agent.show_rules()
     assert "outside" not in agent.session.messages[0].content
     assert "AGENTS.md is not used" in out.getvalue()
+
+
+async def test_the_answer_is_on_the_screen_while_it_is_written(make):
+    looks = []
+
+    async def slow(show):
+        for text in ("# Plan", "# Plan\n\n" + "\n\n".join(f"line {i}" for i in range(90))):
+            show(text)
+            agent.live.refresh()
+            looks.append(out.getvalue())
+        show("")  # the connection dropped, so it starts again
+        agent.live.refresh()
+        looks.append(out.getvalue())
+        return "The end"
+
+    agent, _, out = make(slow)
+    agent.console = Console(file=out, width=80, height=20, force_terminal=True)
+    assert await agent.process_message("go") == "The end"
+    first, second, third = looks[0], looks[1][len(looks[0]) :], looks[2][len(looks[1]) :]
+    assert "Plan" in first
+    assert "line 89" in second and "line 40" not in second  # the newest part, as much as fits
+    assert "Thinking" in third and "line 89" not in third
+
+
+async def test_a_file_gets_no_half_answers(make):
+    async def slow(show):
+        show("half an ans")
+        return "half an answer"
+
+    agent, _, out = make(slow)
+    await agent.process_message("go")
+    assert out.getvalue() == ""
+
+
+async def test_ctrl_c_keeps_what_was_already_written(make):
+    async def stopped(show):
+        show("First \x1b[2Jthing.")
+        raise asyncio.CancelledError
+
+    agent, script, out = make(stopped, "ok")
+    with pytest.raises(asyncio.CancelledError):
+        await agent.process_message("go")
+    assert "First <0x1b>[2Jthing." in out.getvalue()
+    await agent.process_message("go on")
+    assert [role for role, _ in script.sent[1]] == ["system", "user", "assistant", "user"]
+    assert "First" in script.sent[1][2][1] and "Stopped" in script.sent[1][2][1]
 
 
 def test_long_and_hidden_text():
