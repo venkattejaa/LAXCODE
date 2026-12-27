@@ -186,6 +186,37 @@ async def test_a_slow_command_is_stopped_with_everything_it_started(work):
     assert not (work / "late.txt").exists()
 
 
+async def test_a_stopped_command_shows_what_it_printed(work):
+    (work / "test_it.py").write_text(
+        "import time\ndef test_quick(): pass\ndef test_hangs(): time.sleep(60)\n"
+    )
+    command = [sys.executable, "-m", "pytest", "-v", "-p", "no:cacheprovider", "test_it.py"]
+    code, text = await shell_tools.run_process(command, work, 6)
+    assert code is None and text.startswith("Stopped after 6 seconds.")
+    assert "test_quick PASSED" in text and "test_hangs" in text
+
+
+async def test_endless_output_does_not_fill_the_memory(work):
+    code = "print('first'); [print('x' * 9999) for _ in range(900)]; print('last')"
+    result = await use("bash", command=f'"{sys.executable}" -c "{code}"')
+    text = result.output
+    assert text.startswith("first\nxxx") and text.endswith("xxx\nlast\n") and len(text) < 20_000
+    assert "bytes left out" in text
+
+    output = shell_tools.Output()
+    for _ in range(1000):
+        output.add(b"y" * 65536)
+    assert len(output.start) + len(output.end) == 2 * output.KEEP
+    assert output.lost == 65_536_000 - 2 * output.KEEP
+
+
+def test_letters_that_arrive_in_two_parts_stay_whole():
+    output, text = shell_tools.Output(), "లక్ష్మణ"
+    for byte in text.encode() * 100:
+        output.add(bytes([byte]))
+    assert str(output) == text * 100
+
+
 @pytest.mark.skipif(not WINDOWS, reason="only Windows has this placeholder")
 @pytest.mark.parametrize("real_one_later", [False, True])
 async def test_commands_find_python_behind_the_store_placeholder(work, monkeypatch, real_one_later):

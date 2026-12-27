@@ -4,6 +4,8 @@
 
 - New: `/compact`. When a conversation gets too long for the model, you can go on with a summary of it instead of starting over. The model writes it, you see it, and the whole conversation stays saved.
 - The list of steps tells a step you said no to (`not run`) from one that went wrong (`failed`). Before, both said `no`.
+- When a command or a test run takes too long and is stopped, the model now sees what it printed until then, such as the test that hangs.
+- A command that prints without end can no longer fill the memory. LAXCODE keeps the start and the end of the output.
 - Ctrl+C also keeps the text when it comes at the very moment LAXCODE is working on a new piece of the answer.
 
 ## 1.4.0 (2026-12-27)

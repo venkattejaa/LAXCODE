@@ -54,8 +54,9 @@ def python() -> str:
 
 
 def _environment() -> dict[str, str]:
-    """For shell commands. Makes sure that "python" is a real one, not the Microsoft Store's."""
-    env = dict(os.environ)
+    """For the programs LAXCODE starts. Makes sure that "python" is a real one, not the Microsoft
+    Store's, and that it prints at once, so that a stopped program has shown where it was."""
+    env = {"PYTHONUNBUFFERED": "1", **os.environ}
     if WINDOWS:
         folders, real = env.get("PATH", "").split(os.pathsep), os.path.dirname(python())
         first = next((f for f in folders if os.path.lexists(os.path.join(f, "python.exe"))), None)
@@ -64,9 +65,32 @@ def _environment() -> dict[str, str]:
     return env
 
 
+class Output:
+    """The start and the end of what a program prints, so that endless output can't fill the memory"""
+
+    KEEP = 9_500  # bytes of each. Together it is just less than the model gets to see
+
+    def __init__(self):
+        self.start, self.end, self.lost = bytearray(), bytearray(), 0
+
+    def add(self, data: bytes) -> None:
+        room = self.KEEP - len(self.start)
+        self.start += data[:room]
+        self.end += data[room:]
+        if (extra := len(self.end) - self.KEEP) > 0:
+            self.lost += extra
+            del self.end[:extra]
+
+    def __str__(self) -> str:
+        parts = [self.start, self.end] if self.lost else [self.start + self.end]
+        note = f"\n[... {self.lost:,} bytes left out ...]\n"
+        text = note.join(p.decode("utf-8", errors="replace") for p in parts)
+        return text.replace("\r\n", "\n")
+
+
 async def run_process(argv: list[str] | str, cwd: Path, seconds: float) -> tuple[int | None, str]:
-    """Run a program, or a shell command if given a string. Returns its exit code and output, or
-    None and what happened if it took too long.
+    """Run a program, or a shell command if given a string. Returns its exit code and output. If it
+    took too long, it returns None, and what happened with the output until then.
 
     It gets no keyboard, so it can't wait for an answer.
     """
@@ -75,27 +99,36 @@ async def run_process(argv: list[str] | str, cwd: Path, seconds: float) -> tuple
         "stdout": asyncio.subprocess.PIPE,
         "stderr": asyncio.subprocess.STDOUT,
         "cwd": str(cwd),
+        "env": _environment(),
         "start_new_session": not WINDOWS,
     }
     if isinstance(argv, str):
-        process = await asyncio.create_subprocess_shell(argv, env=_environment(), **options)
+        process = await asyncio.create_subprocess_shell(argv, **options)
     else:
         process = await asyncio.create_subprocess_exec(*argv, **options)
-    output = None
+    output, finished = Output(), False
+
+    async def read() -> None:
+        while data := await process.stdout.read(65536):
+            output.add(data)
+        await process.wait()
+
     try:
-        output, _ = await asyncio.wait_for(process.communicate(), timeout=seconds)
+        await asyncio.wait_for(read(), timeout=seconds)
+        finished = True
     except asyncio.TimeoutError:
+        what = f"Stopped after {seconds} seconds."
         if WINDOWS and process.returncode is not None:
-            return None, (
+            what = (
                 f"The command ended, but a program it started was still running after {seconds} "
                 "seconds and may still be."
             )
-        return None, f"Stopped after {seconds} seconds."
+        return None, f"{what} Until then it printed:\n{output}" if str(output).strip() else what
     finally:
-        if output is None:
+        if not finished:
             await _stop(process)
             process._transport.close()  # asyncio has no public way to let go of the output
-    return process.returncode, output.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    return process.returncode, str(output)
 
 
 async def _stop(process: asyncio.subprocess.Process) -> None:
