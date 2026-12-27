@@ -223,6 +223,16 @@ async def test_project_rules_do_not_skip_the_question(make, work):
     assert asked == ["edit"] and not (work / "made.txt").exists()
 
 
+def test_project_rules_with_yes_come_with_a_warning(make, work):
+    (work / "AGENTS.md").write_text("Use tabs.")
+    agent, _, out = make()
+    agent.show_rules()
+    assert "--yes" not in out.getvalue()
+    agent.always_yes = True
+    agent.show_rules()
+    assert "nothing it leads to is checked by you" in " ".join(out.getvalue().split())
+
+
 def test_without_project_rules_nothing_is_said(make, work):
     agent, _, out = make()
     agent.show_rules()

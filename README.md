@@ -61,7 +61,8 @@ In a chat, Ctrl+C stops the current task and `/exit` leaves.
 | `/tools` and `/config` | Show what LAXCODE can do, and your settings |
 
 **Project rules.** Put a file called `AGENTS.md` in the folder where you start LAXCODE, and it follows what you write
-there, in plain words. Other coding assistants read the same file. It can't switch off the questions below.
+there, in plain words. Other coding assistants read the same file. It can't switch off the questions below. With
+`--yes` there are no questions, so don't use that in a project from someone you don't know.
 
 ```markdown
 Use Python 3.12 and type hints. Tests are in tests/ and run with pytest.

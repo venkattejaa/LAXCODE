@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- LAXCODE follows the project rules in `AGENTS.md`, a file that other coding assistants read too. It can't switch off the questions.
+- LAXCODE follows the project rules in `AGENTS.md`, a file that other coding assistants read too. It can't switch off the questions. With `--yes` you get a warning, because then there are none.
 - On Windows, commands find the real Python. Before, `python` could open the Microsoft Store's placeholder, and the model believed Python was not installed.
 
 ## 1.3.1 (2026-12-27)

@@ -257,6 +257,9 @@ class LaxcodeAgent:
     def show_rules(self) -> None:
         if self.rules_note:
             self.console.print(Text(visible(self.rules_note), style="dim"))
+            if self.always_yes and self.rules_note.startswith("Following"):
+                warning = "With --yes, nothing it leads to is checked by you. Only do this in a project you trust."
+                self.console.print(Text(warning, style="yellow"))
 
     def show_tokens(self) -> None:
         if self.config.config.show_tokens:
